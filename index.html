@@ -108,6 +108,8 @@ body.swap .library{border-right:0;border-left:1px solid var(--ln)}
 .draw-hint.on{display:flex}.draw-hint>svg{color:var(--ac2);flex:none}
 .draw-hint .dh-k{color:var(--tx3);font-weight:500;font-size:11px}
 .draw-hint .mini{flex:none;height:26px;padding:0 10px}
+.draw-hint input[type=range]{width:90px;flex:none}
+.oh-bar{width:120px;height:6px;border-radius:3px;background:var(--ln2);overflow:hidden;flex:none}.oh-bar i{display:block;height:100%;background:var(--ac2)}
 .pk-font{height:86px;padding:10px 12px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer}
 .pk-font .fs{font-size:27px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
 .pk-font .fc{font-size:10px;color:var(--tx3)}
@@ -740,7 +742,7 @@ body.maker-tab>*:not(#tmk):not(#toast){display:none!important}
 <main class="viewer">
   <div class="stage" id="stage">
     <div class="cwrap" id="cwrap"><canvas id="view"></canvas><canvas id="ovl"></canvas></div>
-    <div class="draw-hint" id="drawHint"></div>
+    <div class="draw-hint" id="drawHint"></div><div class="draw-hint obj-hint" id="objHint"></div>
   </div>
   <div class="transport">
     <div class="tc"><span id="tcCur">00:00:00</span><span class="tc-sep">/</span><span id="tcDur">00:00:00</span></div>
@@ -982,6 +984,7 @@ function pixelDraw(g,img,W,H,bs,clear){
    ===================================================================== */
 const P_=(k,label,min,max,def,step=1,unit='')=>({k,label,min,max,def,step,unit});
 const EFFECTS={
+  gblur:{name:'Blur',hue:205,desc:'A plain, even blur. Keyframe the amount to blur in or out of focus.',params:[P_('amount','Amount',0,200,20,.5,'px')],post:blurPost},
   mono:{name:'Monochrome',hue:220,desc:'Silvery black & white with a lift of contrast.',params:[P_('amount','Amount',0,100,100,1,'%')],
     filter:p=>`grayscale(${p.amount}%) contrast(${1+p.amount/700})`},
   sepia:{name:'Sepia',hue:30,desc:'Warm, sun-aged film tone.',params:[P_('amount','Amount',0,100,85,1,'%')],
@@ -1036,7 +1039,52 @@ function afxImpulse(A,sec){const k=Math.round(sec*10)/10;if(AFX_IR.has(k))return
 const afxCurve=(n,f)=>{const c=new Float32Array(n);for(let i=0;i<n;i++)c[i]=f(i/(n-1)*2-1);return c;};
 const afxOsc=(A,type,f)=>{const o=A.createOscillator();o.type=type;o.frequency.value=f;o.start();return o;};
 const burst=(x,t)=>{const u=(x-.04)/.24;return u<0||u>1?0:Math.min(1,u*8)*Math.pow(1-u,.7)*(.55+.45*Math.abs(Math.sin(x*90+t*9)));};
+/* PITCH SHIFT (Sped Up): an audio-thread processor keeps the last ~1.4 s of sound and reads it back r times as fast as it comes in,
+   so it comes out r times higher. Reading faster gets ahead, so now and then the reader jumps back (lower: forward) by about a
+   pitch period, crossfading the two reads; each jump is picked where the waveform there best matches the waveform here, so the
+   two reads line up and nothing cancels out — the level holds and the pitch stays clean. The sound keeps its timing: it only
+   gets a few hundredths of a second later. */
+const PSH_SRC=`class CraftPitch extends AudioWorkletProcessor{
+  static get parameterDescriptors(){return [{name:'ratio',defaultValue:1,minValue:.25,maxValue:4,automationRate:'k-rate'}];}
+  constructor(){super();const sr=sampleRate;this.N=1<<16;this.M=this.N-1;this.b=[new Float32Array(this.N),new Float32Array(this.N)];this.w=0;
+    this.Dmin=Math.round(.002*sr);this.Jlo=Math.round(.012*sr);this.Jhi=Math.round(.03*sr);this.F=Math.round(.012*sr);this.L=Math.round(.01*sr);
+    this.rp=-(this.Dmin+this.Jhi);this.rp2=0;this.fd=0;}
+  rd(c,p){const i=Math.floor(p),f=p-i,b=this.b[c],M=this.M;return b[i&M]*(1-f)+b[(i+1)&M]*f;}
+  find(p,dir){const L=this.L,M=this.M,b0=this.b[0],b1=this.b[1],ip=Math.floor(p)-L;let best=this.Jlo,bv=-Infinity;
+    for(let J=this.Jlo;J<=this.Jhi;J+=2){const q=ip+dir*J;let s=0,e=0;for(let i=0;i<L;i+=2){const x=b0[(ip+i)&M]+b1[(ip+i)&M],y=b0[(q+i)&M]+b1[(q+i)&M];s+=x*y;e+=y*y;}
+      const v=s/Math.sqrt(e+1e-9);if(v>bv){bv=v;best=J;}}return best;}
+  process(ins,outs,pars){const inp=ins[0],out=outs[0],n=out[0].length,r=pars.ratio[0],F=this.F,o0=out[0],o1=out[1]||out[0];
+    const i0=inp&&inp[0],i1=inp&&(inp[1]||inp[0]);
+    for(let k=0;k<n;k++){const wi=this.w&this.M;this.b[0][wi]=i0?i0[k]:0;this.b[1][wi]=i1?i1[k]:0;this.w++;
+      if(!this.fd){const D=this.w-this.rp;
+        if(r>1&&D<this.Dmin+F*(r-1)+2){this.rp2=this.rp-this.find(this.rp,-1);this.fd=F;}
+        else if(r<1&&D>this.Dmin+this.Jhi+F+2){this.rp2=this.rp+this.find(this.rp,1);this.fd=F;}}
+      if(this.fd){const a=this.fd/F;o0[k]=this.rd(0,this.rp)*a+this.rd(0,this.rp2)*(1-a);o1[k]=this.rd(1,this.rp)*a+this.rd(1,this.rp2)*(1-a);
+        this.rp+=r;this.rp2+=r;if(!--this.fd)this.rp=this.rp2;}
+      else{o0[k]=this.rd(0,this.rp);o1[k]=this.rd(1,this.rp);this.rp+=r;}}
+    return true;}}
+registerProcessor('craft-pitch',CraftPitch);`;
+/* loaded as a data: URL first — a page opened from a file (origin "null") can't load a worklet from a blob: URL — then a blob: URL */
+const PSH_LOAD=new WeakMap();
+function pshLoad(A){let p=PSH_LOAD.get(A);if(p)return p;if(!A.audioWorklet)return Promise.reject(new Error('no worklets'));
+  const data='data:text/javascript;base64,'+btoa(unescape(encodeURIComponent(PSH_SRC)));
+  p=A.audioWorklet.addModule(data).catch(()=>A.audioWorklet.addModule(URL.createObjectURL(new Blob([PSH_SRC],{type:'text/javascript'})))).then(()=>{A._psh=true;});PSH_LOAD.set(A,p);return p;}
+/* the effect's nodes: the sound passes straight through until the processor has loaded (a moment, once), then goes through it */
+function pitchShifter(A){const inp=A.createGain(),out=A.createGain();inp.connect(out);let wk=null,r=1,dead=false;
+  const hook=()=>{if(dead||wk)return;try{wk=new AudioWorkletNode(A,'craft-pitch',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2],channelCount:2,channelCountMode:'explicit'});
+    wk.parameters.get('ratio').value=r;inp.disconnect();inp.connect(wk);wk.connect(out);}catch(e){wk=null;fallback();}};
+  // where the processor can't load at all, the same code runs on the page instead (a ScriptProcessor: a little more delay, same sound)
+  const fallback=()=>{if(dead||wk||!A.createScriptProcessor)return;try{const K=new Function('AudioWorkletProcessor','registerProcessor','sampleRate',PSH_SRC.replace("registerProcessor('craft-pitch',CraftPitch);",'return CraftPitch;'))(class{},()=>{},A.sampleRate);
+      const pr=new K(),sp2=A.createScriptProcessor(1024,2,2),pars={ratio:[1]};
+      sp2.onaudioprocess=ev=>{const I=ev.inputBuffer,O=ev.outputBuffer;pars.ratio[0]=r;pr.process([[I.getChannelData(0),I.numberOfChannels>1?I.getChannelData(1):I.getChannelData(0)]],[[O.getChannelData(0),O.getChannelData(1)]],pars);};
+      wk={parameters:{get:()=>({setTargetAtTime(){},set value(v){}})},disconnect:()=>sp2.disconnect()};inp.disconnect();inp.connect(sp2);sp2.connect(out);}catch(e){wk=null;}};
+  if(A._psh)hook();else pshLoad(A).then(hook,fallback);
+  return {inp,out,set(x,T){r=Math.max(.25,Math.min(4,x||1));if(wk)sp(wk.parameters.get('ratio'),r,T,.01);},kill(){dead=true;try{wk&&wk.disconnect();}catch(_){}}};}
 const AFX={
+  spedup:{name:'Sped Up',hue:330,audio:true,desc:'Makes the sound higher, like a sped-up song, without making it any faster or shorter.',
+    params:[P_('amount','Amount',100,200,125,1,'%')],
+    make(A){const ps=pitchShifter(A);return {inp:ps.inp,out:ps.out,set(p,T){ps.set((+(p.amount??p.rate)||125)/100,T);},kill(){ps.kill();}};},
+    viz:(x,t,p,w)=>w(x)*(.55+.45*Math.abs(Math.sin(x*90*p.amount/100+t*9)))},
   echo:{name:'Echo',hue:200,audio:true,send:true,desc:'Repeats the sound, each repeat a little quieter and darker.',
     params:[P_('delay','Delay',.05,1.5,.35,.01,'s'),P_('feedback','Repeats',0,90,45,1,'%'),P_('mix','Mix',0,100,50,1,'%')],
     make(A){const d=A.createDelay(2),fb=A.createGain(),lp=A.createBiquadFilter();lp.type='lowpass';lp.frequency.value=4500;d.connect(lp);lp.connect(fb);fb.connect(d);
@@ -1204,6 +1252,13 @@ function wanderAt(p,x){const lo0=p.distLo??(p.dist!=null?p.dist*.8:40),hi0=p.dis
   const L=lo+(hi-lo)*M[i].q,ax=px-ex*P.t[i],ay=py-ey*P.t[i],bx=px+M[i].dx*L-ex*P.t[i+1],by=py+M[i].dy*L-ey*P.t[i+1];
   const e=glide(clamp((u-P.t[i])/Math.max(1e-9,P.t[i+1]-P.t[i]),0,1));
   return {x:(ax+(bx-ax)*e)*k,y:(ay+(by-ay)*e)*k};}
+/* Blur: amount in project pixels. The layer is padded with its own edge pixels first, so a clip that fills the frame stays solid
+   right up to the frame's edges instead of fading out there (a smaller clip, a shape or text still gets soft edges of its own). */
+function blurPost(cv,g,W,H,p,lt,rnd,cx){const r=Math.max(0,+p.amount||0)*W/S.w*(cx&&cx.id==='preview'?3:1);if(r<.3)return;// the picker's small tile: shown stronger so it reads
+  const pd=Math.ceil(r*3),P=scratch('BLUR',W+pd*2,H+pd*2),q=P.g;resetG(q);q.clearRect(0,0,W+pd*2,H+pd*2);q.imageSmoothingEnabled=false;
+  q.drawImage(cv,pd,pd);q.drawImage(cv,0,0,W,1,pd,0,W,pd);q.drawImage(cv,0,H-1,W,1,pd,H+pd,W,pd);q.drawImage(cv,0,0,1,H,0,pd,pd,H);q.drawImage(cv,W-1,0,1,H,W+pd,pd,pd,H);
+  q.drawImage(cv,0,0,1,1,0,0,pd,pd);q.drawImage(cv,W-1,0,1,1,W+pd,0,pd,pd);q.drawImage(cv,0,H-1,1,1,0,H+pd,pd,pd);q.drawImage(cv,W-1,H-1,1,1,W+pd,H+pd,pd,pd);
+  resetG(g);g.clearRect(0,0,W,H);g.filter=`blur(${r.toFixed(2)}px)`;g.drawImage(P.cv,-pd,-pd);resetG(g);}
 function vignettePost(cv,g,W,H,p){
   const a=p.amount/100,R=Math.hypot(W,H)/2,gr=g.createRadialGradient(W/2,H/2,R*(.7-.45*a),W/2,H/2,R);
   gr.addColorStop(0,'rgba(0,0,0,0)');gr.addColorStop(1,`rgba(0,0,0,${.3+.65*a})`);
@@ -1643,7 +1698,7 @@ let LP=0;const ORG=()=>HEAD_W+LP;
 const HEAD_W=150,CLIP_H=50,KF_EPS=1/60;
 const TEXT_DEF={content:'YOUR TEXT',font:'Bebas Neue',size:180};
 const PROPS=['x','y','scale','rotation','opacity','shI','shB','shX','shY','shS','spacing','strokeW','glowI','fill','glowC','shC','strokeC','tsT','tsB','tsL','tsR','bw','bh','rad','eb','crL','crR','crT','crB','crBl','stX','stY','sfX','sfY','rcX','rcY','tsO','pT','pB','pL','pR','sH','sV','glowB','glowX','glowY','pts','warp','wcX','wcY'];
-/* colour grading (video, images and shapes; on a Mask shape it grades what's behind, inside the shape), all keyframable, 0 = untouched:
+/* colour grading (video, images and shapes; on a Mask shape, or a shape with no fill or a see-through one, it grades what's behind it — see maskFxLayer), all keyframable, 0 = untouched:
    HSL — per colour range: h<k>H hue shift, h<k>S saturation, h<k>L brightness (−100 … 100)
    colour wheels — w<k>R/G/B added to red/green/blue (−1 … 1) and w<k>S saturation (−100 … 100), for shadows, midtones, highlights, everything */
 const HSL_COLS=[['r','Red',0],['o','Orange',30],['y','Yellow',60],['g','Green',120],['c','Cyan',180],['b','Blue',240],['p','Purple',275],['m','Magenta',310]];
@@ -1655,6 +1710,33 @@ PROPS.push(...GRADE_PROPS);
 const SH_MAX=8,SH_KEYS=['shI','shB','shX','shY','shC','shS'],shK=(k,n)=>n===1?k:k+n,SH_PROPS=[];
 for(let n=2;n<=SH_MAX;n++)for(const k of SH_KEYS)SH_PROPS.push(k+n);
 PROPS.push(...SH_PROPS);
+/* text settings that keyframe: their value without keyframes stays in the clip's text (size, weight, round, lw, lh), so every
+   text drawn before still reads the same; with keyframes the drawing gets them at its moment (txAt) */
+const TXP={tSize:'size',tWt:'weight',tRnd:'round',tLW:'lw',tLH:'lh'},TXP_K=Object.keys(TXP);PROPS.push(...TXP_K);
+const txBase=(c,prop)=>{const f=TXP[prop],v=+c.text[f];return prop==='tRnd'?(v||0):prop==='tWt'?(v||TW_DEF):prop==='tSize'?(v||TEXT_DEF.size):(v||100);};
+function setBase(c,prop,v){if(TXP[prop]&&c.text)c.text[TXP[prop]]=v;else c.p[prop]=v;}
+function txAt(c,lt){let o=null;for(const k of TXP_K){const a=c.kf[k];if(a&&a.length){if(!o)o={...c.text};o[TXP[k]]=kfVal(c,k,lt);}}
+  if(sepOn(c)&&c.text.wd){if(!o)o={...c.text};o.wv=wordVals(c,lt);}return o||c.text;}
+/* SEPARATE SELECTION (text): with c.text.sep on, clicking a word of the selected text selects just that word (WSEL), like picking
+   one clip out of a group. Each word keeps its own settings in c.text.wd[i] = {p, kf} (i: the word's place in the text, counted
+   across lines): move (wx, wy, in the text's own px), scale (ws %), rotation (wr °), opacity (wo %), fill and outline colour (fill,
+   strokeC; unset = the text's). All keyframable, with the clip's times. Can't be on with Word appearing (each turns the other off). */
+const WORD_DEF={wx:0,wy:0,ws:100,wr:0,wo:100};
+const sepOn=c=>!!(c&&c.type==='text'&&c.text&&c.text.sep&&hlMode(c.text)!=='appear');
+let WSEL=null,WQ=null;// WQ: while a text is drawn, where each word lands (see drawTextWords)
+function wordSel(c){if(!WSEL||!c||WSEL.id!==c.id||!sepOn(c)||selIds().length>1)return null;return WSEL.i<textWords(c.text.content).length?WSEL:null;}
+// a word's settings shaped like a clip, for kfVal / setProp / sliders with keyframes (unset values read as the defaults / the text's own)
+function wordClip(c,i,make){let wd=c.text.wd;if(!wd){if(!make)return null;wd=c.text.wd={};}let d=wd[i];if(!d){if(!make)return null;d=wd[i]={p:{},kf:{}};}
+  return {id:c.id,type:'word',text:null,p:d.p,kf:d.kf,get ease(){return c.ease;},get start(){return c.start;},get dur(){return c.dur;},_dflt:k=>WORD_DEF[k]??kfVal(c,k,localT(c))};}
+function wordVals(c,lt){const out={};for(const i in c.text.wd){const d=c.text.wd[i],W={p:d.p,kf:d.kf,ease:c.ease,text:null},v=k=>kfVal(W,k,lt);
+  out[i]={x:+v('wx')||0,y:+v('wy')||0,s:Math.max(0,v('ws')??100)/100,r:+v('wr')||0,o:clamp((v('wo')??100)/100,0,1),fill:v('fill')??null,strokeC:v('strokeC')??null};}return out;}
+const inQuad=(q,x,y)=>{let sg=0;for(let j=0;j<4;j++){const [ax,ay]=q[j],[bx,by]=q[(j+1)%4],cr=(bx-ax)*(y-ay)-(by-ay)*(x-ax);if(cr){if(!sg)sg=Math.sign(cr);else if(Math.sign(cr)!==sg)return false;}}return true;};
+// which word of text c is at pt (project px): its index, or -1. Word outlines come from the last time the text was drawn.
+function hitWord(c,pt){const b=boxes[c.id];if(!b||!b.wq)return -1;const l=toLocal(c,pt),s=Math.max(.01,l.T.scale/100),x=l.x/s,y=l.y/s;
+  for(let j=b.wq.length-1;j>=0;j--){const w=b.wq[j];if(w&&inQuad(w.q,x,y))return j;}return -1;}
+function wordDrag(d,pt){const a=-d.T0.rotation*Math.PI/180,s=Math.max(.01,d.T0.scale/100),dx=pt.x-d.pt0.x,dy=pt.y-d.pt0.y;
+  const lx=(dx*Math.cos(a)-dy*Math.sin(a))/s,ly=(dx*Math.sin(a)+dy*Math.cos(a))/s,[A,B,C,D]=d.lin,det=A*D-B*C||1;
+  setProp(d.W,'wx',Math.round((d.x0+(D*lx-C*ly)/det)*10)/10);setProp(d.W,'wy',Math.round((d.y0+(-B*lx+A*ly)/det)*10)/10);dirty=true;syncInspector();}
 const shOpt=(c,n)=>n===1?c:((c.shx||(c.shx={}))[n]||(c.shx[n]={shLayers:1,shMode:'brightness',shStep:0}));
 /* colour of shadow layer i (0 = first): shifts lightness (%) or hue (°) by step per layer */
 /* colours are '#rrggbb' or, below full opacity, '#rrggbbaa' */
@@ -1668,7 +1750,7 @@ function shadowLayerColor(hex,a,mode,step,i){const hp=hexParts(hex),n=hp.n;a*=hp
   return `hsla(${h.toFixed(1)},${(s*100).toFixed(1)}%,${(l*100).toFixed(1)}%,${a})`;}
 const hexA=(hex,a)=>{const {n,a:k}=hexParts(hex);return `rgba(${n>>16&255},${n>>8&255},${n&255},${a*k})`;};
 
-function newClip(type,o){const c=newClip0(type,o);for(const k of GRADE_PROPS){if(c.p[k]==null)c.p[k]=0;if(!c.kf[k])c.kf[k]=[];}
+function newClip(type,o){const c=newClip0(type,o);for(const k of GRADE_PROPS){if(c.p[k]==null)c.p[k]=0;if(!c.kf[k])c.kf[k]=[];}for(const k of TXP_K)if(!c.kf[k])c.kf[k]=[];
   for(let n=2;n<=SH_MAX;n++)for(const k of SH_KEYS){const kk=k+n;if(c.p[kk]==null)c.p[kk]=k==='shI'?0:c.p[k];if(!c.kf[kk])c.kf[kk]=[];}return c;}
 function newClip0(type,o){return Object.assign({id:uid('c'),type,track:'tMain',start:0,dur:3,in:0,src:null,name:type,
   p:{x:0,y:0,scale:100,rotation:0,opacity:100,shI:0,shB:0,shX:-8,shY:8,shS:100,spacing:0,strokeW:0,glowI:50,fill:'#ffffff',glowC:'#ff5ca8',shC:'#d74747',strokeC:'#000000',tsT:0,tsB:0,tsL:0,tsR:0,bw:400,bh:400,rad:0,eb:0,crL:0,crR:0,crT:0,crB:0,crBl:0,stX:100,stY:100,sfX:0,sfY:0,rcX:0,rcY:0,warp:0,wcX:0,wcY:0,tsO:100,pT:0,pB:0,pL:0,pR:0,sH:0,sV:0,glowB:30,glowX:0,glowY:0},kf:{x:[],y:[],scale:[],rotation:[],opacity:[],shI:[],shB:[],shX:[],shY:[],shS:[],spacing:[],strokeW:[],glowI:[],fill:[],glowC:[],shC:[],strokeC:[],tsT:[],tsB:[],tsL:[],tsR:[],bw:[],bh:[],rad:[],eb:[],crL:[],crR:[],crT:[],crB:[],crBl:[],stX:[],stY:[],sfX:[],sfY:[],rcX:[],rcY:[],warp:[],wcX:[],wcY:[],tsO:[],pT:[],pB:[],pL:[],pR:[],sH:[],sV:[],glowB:[],glowX:[],glowY:[],pts:[]},shLayers:2,shStep:-32,shMode:'brightness',tile:false,ease:'smooth',volume:100,speed:1,rev:false,text:null,shape:null,tIn:null,tOut:null,fx:[]},o);}
@@ -1722,7 +1804,7 @@ function ensureTrack(kind){const t=S.tracks.find(x=>trackKind(x)===kind);if(t)re
 function defaultTrack(kind){if(kind==='audio')return ensureTrack('audio');const v=[...S.tracks].reverse().find(t=>trackKind(t)==='video');return v?v.id:ensureTrack('video');}
 
 /* keyframes */
-function kfVal(c,prop,lt){const k=c.kf[prop];if(!k||!k.length)return c.p[prop];if(lt<=k[0].t)return k[0].v;const last=k[k.length-1];if(lt>=last.t)return last.v;
+function kfVal(c,prop,lt){const k=c.kf[prop];if(!k||!k.length)return TXP[prop]&&c.text?txBase(c,prop):c.p[prop]===undefined&&c._dflt?c._dflt(prop):c.p[prop];if(lt<=k[0].t)return k[0].v;const last=k[k.length-1];if(lt>=last.t)return last.v;
   for(let i=0;i<k.length-1;i++){if(lt<k[i+1].t){const a=k[i],b=k[i+1],u=(KF_EASE[c.ease]||E.smooth)((lt-a.t)/(b.t-a.t||1));return typeof a.v==='string'?mixPaint(a.v,b.v,u):Array.isArray(a.v)?mixPts(a.v,b.v,u):a.v+(b.v-a.v)*u;}}return last.v;}
 /* an effect's keyframable params, shaped like a clip for kfVal / setProp / kfGroup (e.kf[k] = [{t,v}], t = clip-local time) */
 /* Multi-clip effects: one effect over a run of clips that touch, one after another on one track. It's one bar on the
@@ -1795,8 +1877,8 @@ function elemBox(c,lt){
   if(isPic(c)){const sc=SOURCES[c.src],m=c.type==='video'?getMedia(c):null,iw=(m&&m.el.videoWidth)||(sc&&sc.w),ih=(m&&m.el.videoHeight)||(sc&&sc.h);if(!iw||!ih)return null;
     const b=cropBox(stretchBox(c,lt,fitBox(iw,ih)),cropOf(c,lt));return {w:b.w,h:b.h,ox:b.ox||0,oy:b.oy||0};}
   if(c.type==='text'&&c.text){const kx=Math.max(.01,kfVal(c,'stX',lt)??100)/100,ky=Math.max(.01,kfVal(c,'stY',lt)??100)/100,hlS=hlAt(c,lt),m=scratch('tMeas',1,1);resetG(m.g);
-    const b0=drawText(m.g,c.text,c.text.font,1,{hlIdx:hlS.i,pop:hlS.pop,wA:hlS.al,spacing:kfVal(c,'spacing',lt),strokeW:kfVal(c,'strokeW',lt),glowI:0,fill:'#000',glowC:'#000',strokeC:'#000'});resetG(m.g);
-    const F=stretchFocus(c,lt,b0.w,b0.h);return {w:b0.w*kx,h:b0.h*ky,ox:F.ox,oy:F.oy};}
+    const b0=drawText(m.g,txAt(c,lt),c.text.font,1,{hlIdx:hlS.i,pop:hlS.pop,wA:hlS.al,spacing:kfVal(c,'spacing',lt),strokeW:kfVal(c,'strokeW',lt),glowI:0,fill:'#000',glowC:'#000',strokeC:'#000'});resetG(m.g);
+    const F=stretchFocus(c,lt,b0.w,b0.h),b=cropBox({w:b0.w*kx,h:b0.h*ky,ox:F.ox,oy:F.oy},cropOf(c,lt));return {w:b.w,h:b.h,ox:b.ox||0,oy:b.oy||0};}
   return null;}
 // the rotation center in the element's own (unscaled, unturned) space, from its position; null when it's the middle
 function pivotLocal(c,lt){if(c.type==='audio')return null;const rx=+kfVal(c,'rcX',lt)||0,ry=+kfVal(c,'rcY',lt)||0;if(!rx&&!ry)return null;
@@ -1822,7 +1904,7 @@ function ptsSync(c){if(ptsKeyed(c)&&!OV.drag)c.shape.pts=clonePts(kfVal(c,'pts',
 function ptsCommit(c){if(ptsKeyed(c))upsertKf(c.kf.pts,localT(c),clonePts(c.shape.pts));}
 function upsertKf(arr,t,v){const i=arr.findIndex(k=>Math.abs(k.t-t)<KF_EPS);if(i>=0)arr[i].v=v;else{arr.push({t,v});arr.sort((a,b)=>a.t-b.t);}}
 const localT=c=>clamp(P.t-c.start,0,c.dur);
-function setProp(c,prop,v){if(c.kf[prop].length)upsertKf(c.kf[prop],localT(c),v);else c.p[prop]=v;}
+function setProp(c,prop,v){const a=c.kf[prop]||(c.kf[prop]=[]);if(a.length)upsertKf(a,localT(c),v);else setBase(c,prop,v);}
 /* re-lengthening a clip stretches its keyframes to match (kf0 = keyframes before the change, dur0 = old length) */
 function scaleKfs(c,kf0,dur0){const r=c.dur/Math.max(1e-6,dur0);for(const k of PROPS)if(kf0[k])c.kf[k]=kf0[k].map(f=>({t:f.t*r,v:f.v}));
   // the clip's other parts (and its whole-clip copy) get the same retiming, from their keyframes as they were when kf0 was taken
@@ -1912,8 +1994,9 @@ function updUndoBtns(){$('#btnUndo').disabled=!UNDO.length;$('#btnRedo').disable
    MEDIA
    ===================================================================== */
 let AC=null,REC_DEST=null;
-function ensureAudio(){try{if(!AC){AC=new (window.AudioContext||window.webkitAudioContext)();REC_DEST=AC.createMediaStreamDestination();}if(AC.state==='suspended')AC.resume();}catch(e){}}
+function ensureAudio(){try{if(!AC){AC=new (window.AudioContext||window.webkitAudioContext)();REC_DEST=AC.createMediaStreamDestination();pshLoad(AC).catch(()=>{});}if(AC.state==='suspended')AC.resume();}catch(e){}}
 function getMedia(c){
+  {const tw=mtTwin(c);if(tw)return getMedia(tw);}
   let m=MEDIA[c.id];if(m)return m;const src=SOURCES[c.src];if(!src||src.kind==='image')return null;
   const el=document.createElement(src.kind==='audio'?'audio':'video');el.preload='auto';el.playsInline=true;el.src=src.url;
   // keep the frame the moment a seek lands: reverse playback starts the next seek before the screen redraws
@@ -1972,7 +2055,7 @@ const ltShown=(c,t)=>Math.min(t-c.start,Math.max(0,c.dur-.5/(S.fps||30)));
 function syncMedia(t,playing){
   const want=new Map(),holds=new Map();
   for(const tr of S.tracks)for(const z of transLayout(tr.id)){if(z.d<=.04||t<z.s||t>=z.e)continue;for(const c of [z.A,z.B])if(c&&c.type==='video'&&!(t>=c.start&&t<c.start+c.dur))holds.set(c.id,srcTime(c,Math.min(clipLt(c,t),Math.max(0,c.dur-.05))));}
-  for(const c of S.clips){if(!isMedia(c))continue;const tr=S.tracks.find(x=>x.id===c.track);const audible=tr&&!tr.muted&&!(tr.hidden&&c.type==='video');
+  for(const c of S.clips){if(!isMedia(c)||mtTwin(c))continue;const tr=S.tracks.find(x=>x.id===c.track);const audible=tr&&!tr.muted&&!(tr.hidden&&c.type==='video');
     // reversed clips can't play backwards natively: they're held paused and stepped frame by frame (and are silent)
     const xf=xfAt(c,t),base=audible&&!(playing&&c.rev)&&!(c.type==='video'&&c.noAud)?c.volume/100:0;
     if(t>=c.start&&t<c.start+c.dur)want.set(c.id,{c,time:srcTime(c,t-c.start),play:playing&&!c.rev,vol:base*(xf?xf.g:1)*fadeMul(c,t-c.start),rate:c.speed||1});
@@ -2077,13 +2160,25 @@ function inkRuns(g,runs,sw,d,rr){if(rr>0)return roundRuns(g,runs,sw,d,rr);
 /* LETTER WIDTH / HEIGHT: tx.lw / tx.lh (%), the letters drawn narrower / wider and shorter / taller around the text's middle
    (100 = as the font draws them). The box, handles and stretch focus follow; letter spacing stays in plain px. */
 const txLW=tx=>clamp((+tx.lw||100)/100,.1,5),txLH=tx=>clamp((+tx.lh||100)/100,.1,5);
+/* Mask text (like a Mask shape): the fill covers the whole frame except the letters, which are see-through windows; the outline
+   sits inside the letters, against the filled area. The letters are drawn solid on a scratch canvas (same transform) and wiped out
+   of the fill. Returns the text's box, as drawText does. */
+function drawTextMask(g,tx,fam,RS,st){const W=g.canvas.width,H=g.canvas.height,m=g.getTransform(),T=scratch('TXM',W,H);
+  resetG(T.g);T.g.clearRect(0,0,W,H);T.g.setTransform(m);const b=drawText(T.g,tx,fam,RS,{...st,fill:'#ffffff',strokeW:0,glowI:0});resetG(T.g);
+  const mi=DOMMatrix.fromMatrix(m).invertSelf(),cs=[[-4,-4],[W+4,-4],[W+4,H+4],[-4,H+4]].map(([x,y])=>{const p=new DOMPoint(x,y).matrixTransform(mi);return [p.x,p.y];});
+  const xs=cs.map(p=>p[0]),ys=cs.map(p=>p[1]),x0=Math.min(...xs),y0=Math.min(...ys);
+  g.save();g.fillStyle=paintStyle(g,st.fill,x0,y0,Math.max(...xs)-x0,Math.max(...ys)-y0);g.beginPath();polyPath(g,cs);g.fill();
+  g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;g.globalCompositeOperation='destination-out';g.drawImage(T.cv,0,0);g.restore();
+  if((st.strokeW||0)>0){const O=scratch('TXMO',W,H);resetG(O.g);O.g.clearRect(0,0,W,H);O.g.setTransform(m);drawText(O.g,tx,fam,RS,{...st,fill:'rgba(0,0,0,0)',glowI:0});
+    resetG(O.g);O.g.globalCompositeOperation='destination-in';O.g.drawImage(T.cv,0,0);resetG(O.g);g.save();g.setTransform(1,0,0,1,0,0);g.drawImage(O.cv,0,0);g.restore();}
+  return b;}
 function drawText(g,tx,fam,RS,st){const lw=txLW(tx),lh=txLH(tx);if(lw===1&&lh===1)return drawText1(g,tx,fam,RS,st);
   g.save();g.scale(lw,lh);const b=drawText1(g,tx,fam,RS,st);g.restore();return {w:b.w*lw,h:b.h*lh};}
 /* JUSTIFY: tx.just on, the text sits in a box tx.jw px wide (the width as drawn, letter width included). Words wrap to it and every
    line is spread to fill it edge to edge (a line of one word starts at the left); your own line breaks still count. Dragging a
    corner on the canvas sets the box's width instead of zooming the text. */
 const jwOf=tx=>Math.max(20,+tx.jw||600);
-function drawText1(g,tx,fam,RS,st){if(tx.just||(tx.hl&&tx.hl.on))return drawTextWords(g,tx,fam,RS,st);
+function drawText1(g,tx,fam,RS,st){if(tx.just||tx.sep||(tx.hl&&tx.hl.on))return drawTextWords(g,tx,fam,RS,st);
   ensureFont(fam);g.font=`${tx.size}px "${fam}"`;try{g.letterSpacing=((st.spacing||0)/txLW(tx)+2*weightD(tx))+'px';}catch(e){}
   const a0=g.globalAlpha,gi=Math.max(0,st.glowI)/100;
   g.textBaseline='middle';g.textAlign='center';
@@ -2132,14 +2227,21 @@ function drawTextWords(g,tx,fam,RS,st){
   const ax=-(L+R)/2,ay=-(T+B)/2,pw=R-L,ph=B-T,P=v=>paintStyle(g,v,-pw/2,-ph/2,pw,ph),fillS=P(st.fill),strokeS=P(st.strokeC),hFill=hl?P(hl.color||st.fill):fillS,hStroke=hl&&hl.strokeC?P(hl.strokeC):strokeS;
   const a0=g.globalAlpha;
   const rnd=Math.max(0,+tx.round||0);
-  if(wd||rnd){const runs=[];for(const l of lines)for(const w of l.ws){if(w.i>shown)continue;const wa=st.wA?st.wA[w.i]??1:1;if(wa<=0)continue;const x=w.x+ax,yy=w.y+ay;
+  // separate selection: a word's own move / scale / turn (around its middle), opacity and colours; rec notes where each word lands
+  const WV=tx.sep&&tx.wv||null,wm=(w,x,yy)=>{const v=WV&&WV[w.i];if(!v)return null;const cx=x+w.w/2,cy=yy-(w.asc-w.des)/2;
+      return {v,M:new DOMMatrix().translate(cx+v.x,cy+v.y).rotate(v.r).scale(v.s||1e-4).translate(-cx,-cy)};},
+    rec=(w,x,yy,m)=>{if(!WQ||!tx.sep)return;const G=WQ.m0.multiply(g.getTransform()),M2=m?G.multiply(m.M):G,p=ex;
+      WQ.list[w.i]={q:[[x-w.aL-p,yy-w.asc-p],[x+w.aR+p,yy-w.asc-p],[x+w.aR+p,yy+w.des+p],[x-w.aL-p,yy+w.des+p]].map(([a,b])=>{const t=M2.transformPoint(new DOMPoint(a,b));return [t.x,t.y];}),lin:[G.a,G.b,G.c,G.d]};},
+    wFill=(w,m)=>m&&m.v.fill?P(m.v.fill):w.big?hFill:fillS,wStroke=(w,m)=>m&&m.v.strokeC?P(m.v.strokeC):w.big?hStroke:strokeS;
+  if(wd||rnd){const runs=[];for(const l of lines)for(const w of l.ws){const x=w.x+ax,yy=w.y+ay,m=wm(w,x,yy);rec(w,x,yy,m);if(w.i>shown)continue;const wa=(st.wA?st.wA[w.i]??1:1)*(m?m.v.o:1);if(wa<=0)continue;
       const pop=(w.big||(md==='appear'&&w.i===shown))&&st.pop&&st.pop!==1?st.pop:0,cx=x+w.w/2,cy=yy-(w.asc-w.des)/2;
-      runs.push({t:w.t,x,y:yy,font:font(w.big),a:wa,fill:w.big?hFill:fillS,stroke:w.big?hStroke:strokeS,tf:pop?q=>{q.translate(cx,cy);q.scale(pop,pop);q.translate(-cx,-cy);}:null});}
+      runs.push({t:w.t,x,y:yy,font:font(w.big),a:wa,fill:wFill(w,m),stroke:wStroke(w,m),tf:pop||m?q=>{if(m)q.transform(m.M.a,m.M.b,m.M.c,m.M.d,m.M.e,m.M.f);if(pop){q.translate(cx,cy);q.scale(pop,pop);q.translate(-cx,-cy);}}:null});}
     inkRuns(g,runs,sw,wd,rnd);try{g.letterSpacing='0px';}catch(e){}return {w:R-L,h:B-T};}
-  for(const l of lines)for(const w of l.ws){if(w.i>shown)continue;const wa=st.wA?st.wA[w.i]??1:1;if(wa<=0)continue;const x=w.x+ax,yy=w.y+ay;g.font=font(w.big);g.save();g.globalAlpha=a0*wa;
+  for(const l of lines)for(const w of l.ws){const x=w.x+ax,yy=w.y+ay,m=wm(w,x,yy);rec(w,x,yy,m);if(w.i>shown)continue;const wa=(st.wA?st.wA[w.i]??1:1)*(m?m.v.o:1);if(wa<=0)continue;g.font=font(w.big);g.save();g.globalAlpha=a0*wa;
+    if(m)g.transform(m.M.a,m.M.b,m.M.c,m.M.d,m.M.e,m.M.f);
     if((w.big||(md==='appear'&&w.i===shown))&&st.pop&&st.pop!==1){const cx=x+w.w/2,cy=yy-(w.asc-w.des)/2;g.translate(cx,cy);g.scale(st.pop,st.pop);g.translate(-cx,-cy);}
-    if(sw>0){g.lineJoin='round';g.lineWidth=sw*2;g.strokeStyle=w.big?hStroke:strokeS;g.strokeText(w.t,x,yy);}
-    g.fillStyle=w.big?hFill:fillS;g.fillText(w.t,x,yy);g.restore();}
+    if(sw>0){g.lineJoin='round';g.lineWidth=sw*2;g.strokeStyle=wStroke(w,m);g.strokeText(w.t,x,yy);}
+    g.fillStyle=wFill(w,m);g.fillText(w.t,x,yy);g.restore();}
   try{g.letterSpacing='0px';}catch(e){}
   return {w:R-L,h:B-T};
 }
@@ -2268,8 +2370,8 @@ function drawShapeTile(cv,pre){const g=cv.getContext('2d'),W=cv.width,H=cv.heigh
   const gr=g.createLinearGradient(-pre.w/2,-pre.h/2,pre.w/2,pre.h/2);gr.addColorStop(0,'#8f7cff');gr.addColorStop(1,'#ff5ca8');g.fillStyle=gr;g.fill('evenodd');}
 function drawContent(g,c,lt,act,RS){
   if(c.type==='shape')return drawShape(g,c,lt);
-  if(c.type==='text'){const jit=act.find(e=>e.type==='jitter');let fam=c.text.font;
-    let tx=c.text;
+  if(c.type==='text'){const jit=act.find(e=>e.type==='jitter');let fam=c.text.font;const M0=g.getTransform();
+    let tx=txAt(c,lt);
     if(jit){const fs=jit.params.fonts,i=Math.floor(jitterPhase(c,jit,lt)+1e-6)%fs.length,a=jit.params.fadj&&jit.params.fadj[i];fam=fs[i]||fam;
       // per-font tweaks so mismatched fonts line up: size (%), horizontal / vertical nudge (px)
       if(a){if(a.s!==100)tx={...tx,size:tx.size*a.s/100};if(a.x||a.y)g.translate(a.x||0,a.y||0);}}
@@ -2279,27 +2381,34 @@ function drawContent(g,c,lt,act,RS){
     let F={ox:0,oy:0,fcx:0,fcy:0};// off-centre focus: measure the unstretched text first (drawn on a 1×1 scratch)
     if(kfVal(c,'sfX',lt)||kfVal(c,'sfY',lt)){const m=scratch('tMeas',1,1);resetG(m.g);const b0=drawText(m.g,tx,fam,RS,stO);resetG(m.g);F=stretchFocus(c,lt,b0.w,b0.h);}
     if(F.ox||F.oy)g.translate(F.ox,F.oy);if(kx!==1||ky!==1)g.scale(kx,ky);
-    const b=drawText(g,tx,fam,RS,{hlIdx:hlS.i,pop:hlS.pop,wA:hlS.al,spacing:kfVal(c,'spacing',lt),strokeW:kfVal(c,'strokeW',lt),glowI:kfVal(c,'glowI',lt),fill:kfVal(c,'fill',lt),glowC:kfVal(c,'glowC',lt),strokeC:kfVal(c,'strokeC',lt)});
-    if(kx!==1||ky!==1)g.scale(1/kx,1/ky);if(F.ox||F.oy)g.translate(-F.ox,-F.oy);return {w:b.w*kx,h:b.h*ky,ox:F.ox,oy:F.oy,fcx:F.fcx,fcy:F.fcy};}
+    WQ=tx.sep?{m0:M0.inverse(),list:[]}:null;
+    const b=(c.text.invert?drawTextMask:drawText)(g,tx,fam,RS,{hlIdx:hlS.i,pop:hlS.pop,wA:hlS.al,spacing:kfVal(c,'spacing',lt),strokeW:kfVal(c,'strokeW',lt),glowI:kfVal(c,'glowI',lt),fill:kfVal(c,'fill',lt),glowC:kfVal(c,'glowC',lt),strokeC:kfVal(c,'strokeC',lt)});
+    if(kx!==1||ky!==1)g.scale(1/kx,1/ky);if(F.ox||F.oy)g.translate(-F.ox,-F.oy);
+    const full={w:b.w*kx,h:b.h*ky,ox:F.ox,oy:F.oy,fcx:F.fcx,fcy:F.fcy,wq:WQ?WQ.list:null},cr=cropOf(c,lt);WQ=null;if(!cr)return full;
+    /* crop: what's past a cropped edge of the text's box is wiped off its layer (a side that isn't cropped keeps all of it, outline
+       and glow spilling past the box included); crop blur fades it out towards the cropped edges */
+    const r={...cropBox(full,cr),wq:full.wq},BIG=1e5,q=Math.min(cr.bl,r.w/2,r.h/2),x0=cr.L?r.ox-r.w/2+q:-BIG,x1=cr.R?r.ox+r.w/2-q:BIG,y0=cr.T?r.oy-r.h/2+q:-BIG,y1=cr.B?r.oy+r.h/2-q:BIG;
+    g.save();g.globalAlpha=1;g.globalCompositeOperation='destination-in';const m=g.getTransform(),k=Math.hypot(m.a,m.b);g.filter=q>.05?`blur(${(q*k/2).toFixed(2)}px)`:'none';
+    g.fillStyle='#000';g.fillRect(x0,y0,Math.max(0,x1-x0),Math.max(0,y1-y0));g.restore();return r;}
   let el,iw,ih;
   if(c.type==='image'){const s=SOURCES[c.src];if(!s)return null;el=s.el;iw=s.w;ih=s.h;}
   else{const m=getMedia(c);if(!m)return null;iw=m.el.videoWidth;ih=m.el.videoHeight;el=videoFrame(m.el);if(!el||!iw){const s=SOURCES[c.src];return s&&s.w?cropBox(stretchBox(c,lt,fitBox(s.w,s.h)),cropOf(c,lt)):null;}}
   /* corner radius (rad, px): the picture's corners rounded off, on whatever's left after the crop, never more than half its short side */
   const rad=Math.max(0,+kfVal(c,'rad',lt)||0),rclip=(x,y,w,h)=>{const q=Math.min(rad,w/2,h/2);if(q<.25)return false;g.save();g.beginPath();g.moveTo(x+q,y);g.arcTo(x+w,y,x+w,y+h,q);g.arcTo(x+w,y+h,x,y+h,q);g.arcTo(x,y+h,x,y,q);g.arcTo(x,y,x+w,y,q);g.closePath();g.clip();return true;};
-  const b=stretchBox(c,lt,fitBox(iw,ih)),cr=cropOf(c,lt);if(!cr){const k=rclip(b.ox-b.w/2,b.oy-b.h/2,b.w,b.h);g.drawImage(el,b.ox-b.w/2,b.oy-b.h/2,b.w,b.h);if(k)g.restore();return b;}
+  const b=stretchBox(c,lt,fitBox(iw,ih)),cr=cropOf(c,lt);if(!cr){const k=rclip(b.ox-b.w/2,b.oy-b.h/2,b.w,b.h);g.drawImage(el,b.ox-b.w/2,b.oy-b.h/2,b.w,b.h);if(k)g.restore();if(c.matte)applyMatte(g,c,lt,b.ox-b.w/2,b.oy-b.h/2,b.w,b.h);return b;}
   // crop: only the part left inside the crop is drawn, where it was (the clip doesn't move); the box shrinks to that part
   const ew=el.videoWidth||el.naturalWidth||el.width,eh=el.videoHeight||el.naturalHeight||el.height,r=cropBox(b,cr),dx=r.ox-r.w/2,dy=r.oy-r.h/2;
   if(r.w<.5||r.h<.5)return r;
   // a piece cut at an angle (split into parts): only its strip of the picture
   const sl=c.slice&&c.slice.length>=3?c.slice:null;if(sl){const fl=(b.ox||0)-b.w/2,ft=(b.oy||0)-b.h/2;g.save();g.beginPath();sl.forEach((p,i)=>{const X=fl+p.x*b.w,Y=ft+p.y*b.h;i?g.lineTo(X,Y):g.moveTo(X,Y);});g.closePath();g.clip();}
-  const rk=rclip(dx,dy,r.w,r.h);g.drawImage(el,ew*cr.L,eh*cr.T,ew*(1-cr.L-cr.R),eh*(1-cr.T-cr.B),dx,dy,r.w,r.h);if(rk)g.restore();if(sl)g.restore();
+  const rk=rclip(dx,dy,r.w,r.h);g.drawImage(el,ew*cr.L,eh*cr.T,ew*(1-cr.L-cr.R),eh*(1-cr.T-cr.B),dx,dy,r.w,r.h);if(rk)g.restore();if(sl)g.restore();if(c.matte)applyMatte(g,c,lt,(b.ox||0)-b.w/2,(b.oy||0)-b.h/2,b.w,b.h);
   // crop blur: fade the picture out towards every crop edge (a blurred, inset rectangle as a mask)
   if(cr.bl>.05){const m=g.getTransform(),k=Math.hypot(m.a,m.b),q=Math.min(cr.bl,r.w/2,r.h/2);g.save();g.globalAlpha=1;g.globalCompositeOperation='destination-in';
     g.filter=`blur(${(q*k/2).toFixed(2)}px)`;g.fillStyle='#000';g.fillRect(dx+q,dy+q,Math.max(0,r.w-2*q),Math.max(0,r.h-2*q));g.restore();}
   return r;
 }
-/* crop of a video / image clip at clip time lt: fractions cut off each side (L, R, T, B) and the crop blur (bl, local px) — null if none */
-function cropOf(c,lt){if(c.type!=='video'&&c.type!=='image')return null;const v=k=>Math.max(0,kfVal(c,k,lt)||0);
+/* crop of a video / image / text clip at clip time lt: fractions cut off each side (L, R, T, B) and the crop blur (bl, local px) — null if none */
+function cropOf(c,lt){if(c.type!=='video'&&c.type!=='image'&&c.type!=='text')return null;const v=k=>Math.max(0,kfVal(c,k,lt)||0);
   const L=Math.min(v('crL'),99)/100,T=Math.min(v('crT'),99)/100,R=Math.min(v('crR'),99-L*100)/100,B=Math.min(v('crB'),99-T*100)/100,bl=v('crBl');
   return L||R||T||B||bl>.05?{L,R,T,B,bl}:null;}
 /* the box of a cropped picture: its size, and where its centre sits (ox, oy) relative to the clip's position */
@@ -2327,7 +2436,7 @@ function fitBox(iw,ih){const s=Math.min(S.w/iw,S.h/ih);return {w:iw*s,h:ih*s};}
    the grade at local time lt, or null when nothing is changed. A Mask shape's grade is for what's behind it (maskFxLayer), so
    it only counts with forMask */
 const canGrade=c=>c.type==='video'||c.type==='image'||c.type==='shape'||c.type==='text';
-function gradeAt(c,lt,forMask){if(c.noGrade||!canGrade(c)||(c.type==='shape'&&c.shape&&c.shape.invert&&!forMask))return null;const v=k=>+kfVal(c,k,lt)||0;
+function gradeAt(c,lt,forMask){if(c.noGrade||!canGrade(c)||(!forMask&&((c.type==='shape'&&c.shape&&c.shape.invert)||(c.type==='text'&&c.text&&c.text.invert))))return null;const v=k=>+kfVal(c,k,lt)||0;
   const hsl=HSL_COLS.map(([k])=>[v('h'+k+'H')/100,v('h'+k+'S')/100,v('h'+k+'L')/100]),wh=WHEELS.map(([k])=>[v('w'+k+'R'),v('w'+k+'G'),v('w'+k+'B'),v('w'+k+'S')/100]);
   return hsl.some(a=>a.some(x=>Math.abs(x)>1e-4))||wh.some(a=>a.some(x=>Math.abs(x)>1e-4))?{hsl,wh}:null;}
 // each colour range fades out towards its neighbours' centres: (centre, gap to the previous, gap to the next), hue as 0 … 1
@@ -2366,9 +2475,9 @@ function renderClipLayer(c,lt,cv,RS){
     for(const pc of partClips(c)){renderClipLayer(pc,lt,L,RS);g.drawImage(L,0,0);}return;}
   const g=cv.getContext('2d');resetG(g);g.clearRect(0,0,cv.width,cv.height);
   const act=c.fx.filter(e=>fxOn(e,lt));
-  const fr=Math.floor(lt*24),seed=(hashStr(c.id)+fr*7919)>>>0,T=transformAt(c,lt);
+  const fr=Math.floor(lt*24),seed=(hashStr(c.seedKey||c.id)+fr*7919)>>>0,T=transformAt(c,lt);
   const filt=[];let sx=0,sy=0,sr=0;
-  for(const e of act){const d=EFFECTS[e.type];if(!d)continue;if(d.filter)filt.push(d.filter(fxAt(c,e,lt),cv.width,lt));if(d.pre){const o=d.pre(fxAt(c,e,lt),S.w,S.h,rng(seed^hashStr(e.id)),fxCtx(c,e,lt));sx+=o.x;sy+=o.y;sr+=o.r;}}
+  for(const e of act){const d=EFFECTS[e.type];if(!d)continue;if(d.filter)filt.push(d.filter(fxAt(c,e,lt),cv.width,lt));if(d.pre){const o=d.pre(fxAt(c,e,lt),S.w,S.h,rng(seed^hashStr(e.seed||e.id)),fxCtx(c,e,lt));sx+=o.x;sy+=o.y;sr+=o.r;}}
   g.setTransform(RS,0,0,RS,0,0);if(filt.length)g.filter=filt.join(' ');g.globalAlpha=clamp(T.opacity/100*fadeMul(c,lt),0,1);
   g.translate(S.w/2+T.x+sx,S.h/2+T.y+sy);g.rotate((T.rotation+sr)*Math.PI/180);const s=T.scale/100;g.scale(s,s);
   const M0=g.getTransform(),b=c.tile?drawTiled(g,c,lt,act,RS,s,T):drawContent(g,c,lt,act,RS);if(b)boxes[c.ghost?partKey(c,c.partI):c.id]=b;resetG(g);
@@ -2376,7 +2485,7 @@ function renderClipLayer(c,lt,cv,RS){
   const SHS=[];for(let n=1;n<=clamp(c.shN||1,1,SH_MAX);n++){const I=+kfVal(c,shK('shI',n),lt)||0;if(I>.5)SHS.push({n,I});}
   warpLayer(cv,c,lt,M0,b);
   const flat=b&&SHS.length&&perspOf(c,lt)?copyOf(cv,'pflat'):null,Hi=b?perspWarp(cv,c,lt,M0,b):null;
-  for(const e of act){const d=EFFECTS[e.type];if(d&&d.post){d.post(cv,g,cv.width,cv.height,fxAt(c,e,lt),lt,rng((seed*31)^hashStr(e.id)),fxCtx(c,e,lt));resetG(g);}}
+  for(const e of act){const d=EFFECTS[e.type];if(d&&d.post){d.post(cv,g,cv.width,cv.height,fxAt(c,e,lt),lt,rng((seed*31)^hashStr(e.seed||e.id)),fxCtx(c,e,lt));resetG(g);}}
   {const gr=gradeAt(c,lt);if(gr)glGrade(cv,gr);}
   /* GLOW (text clips): a blurred copy of the clip in the glow colour behind it. Intensity stacks passes (50% = 2), Size is the blur,
      Offset X / Y move the glow (project px, along the screen) */
@@ -2514,18 +2623,18 @@ function transMax(c,side){const t=c[side==='in'?'tIn':'tOut'];if(!t)return 0;con
 const clipLt=(c,t)=>clamp(t-c.start,0,Math.max(0,c.dur-.001));
 function clearCv(cv){const g=cv.getContext('2d');resetG(g);g.clearRect(0,0,cv.width,cv.height);}
 /* everything drawn so far (the layers below c), through c's effects and colour grade, into scratch MKO */
-function fxBackdrop(c,lt,cv,RS,act,gr){const W=cv.width,H=cv.height,fr=Math.floor(lt*24),seed=(hashStr(c.id)+fr*7919)>>>0;
+function fxBackdrop(c,lt,cv,RS,act,gr){const W=cv.width,H=cv.height,fr=Math.floor(lt*24),seed=(hashStr(c.seedKey||c.id)+fr*7919)>>>0;
   const O=scratch('MKO',W,H),og=O.g,filt=[];let sx=0,sy=0,sr=0;resetG(og);og.clearRect(0,0,W,H);
-  for(const e of act){const d=EFFECTS[e.type];if(d.filter)filt.push(d.filter(fxAt(c,e,lt),W,lt));if(d.pre){const o=d.pre(fxAt(c,e,lt),S.w,S.h,rng(seed^hashStr(e.id)),fxCtx(c,e,lt));sx+=o.x;sy+=o.y;sr+=o.r;}}
+  for(const e of act){const d=EFFECTS[e.type];if(d.filter)filt.push(d.filter(fxAt(c,e,lt),W,lt));if(d.pre){const o=d.pre(fxAt(c,e,lt),S.w,S.h,rng(seed^hashStr(e.seed||e.id)),fxCtx(c,e,lt));sx+=o.x;sy+=o.y;sr+=o.r;}}
   if(filt.length)og.filter=filt.join(' ');og.setTransform(RS,0,0,RS,0,0);og.translate(S.w/2+sx,S.h/2+sy);og.rotate(sr*Math.PI/180);og.drawImage(cv,-S.w/2,-S.h/2,S.w,S.h);resetG(og);
-  for(const e of act){const d=EFFECTS[e.type];if(d.post){d.post(O.cv,og,W,H,fxAt(c,e,lt),lt,rng((seed*31)^hashStr(e.id)),fxCtx(c,e,lt));resetG(og);}}
+  for(const e of act){const d=EFFECTS[e.type];if(d.post){d.post(O.cv,og,W,H,fxAt(c,e,lt),lt,rng((seed*31)^hashStr(e.seed||e.id)),fxCtx(c,e,lt));resetG(og);}}
   if(gr)glGrade(O.cv,gr);return O;}
 /* See-through text (fill below full opacity) with effects or a colour grade: they work on what's behind it too, inside the letters.
    What's behind goes through the effects, is cut to the area of the letters (their fill, drawn solid, moved and distorted the way the
    text is, faded with it) and drawn back; then the text itself is drawn over it, effects and all. So Invert Colors keeps the words
    readable and flips the picture showing through them. Returns false when this isn't such a text (it's then drawn the normal way). */
 const paintAlpha=v=>{const p=parsePaint(v);return Math.min(alphaOf(p.a),alphaOf(p.b));};
-function textFxLayer(c,lt,cv,RS){if(c.type!=='text'||paintAlpha(kfVal(c,'fill',lt))>=.998)return false;
+function textFxLayer(c,lt,cv,RS){if(c.type!=='text'||c.text.invert||paintAlpha(kfVal(c,'fill',lt))>=.998)return false;
   const act=c.fx.filter(e=>fxOn(e,lt)&&EFFECTS[e.type]&&!EFFECTS[e.type].textOnly),gr=gradeAt(c,lt);if(!act.length&&!gr)return false;
   const W=cv.width,H=cv.height,g=cv.getContext('2d'),O=fxBackdrop(c,lt,cv,RS,act,gr),og=O.g;
   // the letters' area: the same text with a solid white fill and no outline, glow, shadow or grade (effects kept, so it moves with the text)
@@ -2533,23 +2642,31 @@ function textFxLayer(c,lt,cv,RS){if(c.type!=='text'||paintAlpha(kfVal(c,'fill',l
   renderClipLayer(solid,lt,M.cv,RS);og.globalCompositeOperation='destination-in';og.drawImage(M.cv,0,0);resetG(og);
   resetG(g);g.drawImage(O.cv,0,0);
   const B=scratch('LB',W,H).cv;renderClipLayer(c,lt,B,RS);g.drawImage(B,0,0);return true;}
-/* A Mask shape (see-through window) with effects or a colour grade: they work on what's behind it, inside the window only. Everything
+/* A Mask shape (see-through window) with effects or a colour grade: they work on what's behind it, inside the window only — or
+   outside it when the shape has no fill or a see-through one (the outside shows through then, so that's where they go).
+   A plain shape (Mask off, Cutout off) with no fill or a see-through one works the same way on what's behind its inside. Everything
    drawn so far (the layers below) goes through the effects, is cut to the shape's inside (edge blur and keyframed points
    included) and drawn back, faded by the shape's opacity; then the shape itself is drawn over it, without effects.
-   The effects stay on the shape clip. Returns false when this isn't such a shape (it's then drawn the normal way). */
-function maskFxLayer(c,lt,cv,RS){if(c.type!=='shape'||!c.shape||!c.shape.invert)return false;
+   The effects stay on the shape clip. Mask text works the same way, its letters being the windows (see-through text with Mask off
+   is textFxLayer's). Returns false when this isn't such a shape (it's then drawn the normal way). */
+function maskFxLayer(c,lt,cv,RS){const isT=c.type==='text'&&!!c.text&&!!c.text.invert;if(!isT&&(c.type!=='shape'||!c.shape))return false;
+  const inv=isT||c.shape.invert,see=(!isT&&c.shape.noFill)||paintAlpha(kfVal(c,'fill',lt))<.998;if(!inv&&(!see||cutOn(c)))return false;
+  const keepFx=c.fx.filter(e=>EFFECTS[e.type]&&EFFECTS[e.type].textOnly);// Text Jitter picks the font: it stays with the text
   const act=c.fx.filter(e=>fxOn(e,lt)&&EFFECTS[e.type]&&!EFFECTS[e.type].textOnly),gr=gradeAt(c,lt,true);if(!act.length&&!gr)return false;
   const W=cv.width,H=cv.height,g=cv.getContext('2d'),T=transformAt(c,lt),s=T.scale/100;
   // 1. what's behind, through the effects
   const O=fxBackdrop(c,lt,cv,RS,act,gr),og=O.g;
-  // 2. cut to the inside of the shape: the shape drawn solid (not inverted, no outline) is the stencil
+  // 2. cut to the inside of the shape (to the outside when the fill is see-through): the shape drawn solid (not inverted, no outline) is the stencil
   const M=scratch('MKM',W,H),mg=M.g;resetG(mg);mg.clearRect(0,0,W,H);
-  const solid={...c,shape:{...c.shape,invert:false,noFill:false},p:{...c.p,fill:'#ffffff',strokeW:0},kf:{...c.kf,fill:[],strokeW:[]}};
-  mg.setTransform(RS,0,0,RS,0,0);mg.translate(S.w/2+T.x,S.h/2+T.y);mg.rotate(T.rotation*Math.PI/180);mg.scale(s,s);drawShape(mg,solid,lt);resetG(mg);
+  mg.setTransform(RS,0,0,RS,0,0);mg.translate(S.w/2+T.x,S.h/2+T.y);mg.rotate(T.rotation*Math.PI/180);mg.scale(s,s);
+  if(isT)drawContent(mg,{...c,glow:false,text:{...c.text,invert:false},p:{...c.p,fill:'#ffffff',strokeW:0},kf:{...c.kf,fill:[],strokeW:[]}},lt,keepFx.filter(e=>fxOn(e,lt)),RS);
+  else drawShape(mg,{...c,shape:{...c.shape,invert:false,noFill:false},p:{...c.p,fill:'#ffffff',strokeW:0},kf:{...c.kf,fill:[],strokeW:[]}},lt);resetG(mg);
+  // no fill, or a see-through one: the outside shows what's behind, so the effects go there instead (the stencil flipped)
+  if(inv&&see){mg.globalCompositeOperation='source-out';mg.fillStyle='#fff';mg.fillRect(0,0,W,H);resetG(mg);}
   og.globalCompositeOperation='destination-in';og.drawImage(M.cv,0,0);resetG(og);
   resetG(g);g.globalAlpha=clamp(T.opacity/100*fadeMul(c,lt),0,1);g.drawImage(O.cv,0,0);resetG(g);
   // 3. the shape itself on top, its effects left out (they went to the window)
-  const B=scratch('LB',W,H).cv;renderClipLayer({...c,fx:[]},lt,B,RS);g.drawImage(B,0,0);return true;}
+  const B=scratch('LB',W,H).cv;renderClipLayer({...c,fx:keepFx,noGrade:true},lt,B,RS);g.drawImage(B,0,0);return true;}
 function renderFrame(t,cv,RS){
   const g=cv.getContext('2d'),W=cv.width,H=cv.height;resetG(g);g.fillStyle=paintStyle(g,S.bg,0,0,W,H);g.fillRect(0,0,W,H);
   for(let i=S.tracks.length-1;i>=0;i--){const tr=S.tracks[i];if(tr.hidden)continue;
@@ -2572,7 +2689,7 @@ function renderFrame(t,cv,RS){
 const view=$('#view'),ovl=$('#ovl'),cwrap=$('#cwrap'),stage=$('#stage');
 // a click in the empty space around the frame deselects, like a click on an empty spot inside it (not while drawing a shape)
 stage.addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('#cwrap,button,input,select,textarea,.draw-hint'))return;
-  if(DRAW.on||OV.drag)return;if(SEL){select(null);dirty=true;}});
+  if(DRAW.on||OBJ.on||OV.drag)return;if(SEL){select(null);dirty=true;}});
 const RSf=()=>P.exporting?1:P.quality;
 function resizeView(){
   const st=stage.getBoundingClientRect(),padd=28,aw=Math.max(50,st.width-padd*2),ah=Math.max(50,st.height-padd*2),ar=S.w/S.h;
@@ -2605,6 +2722,7 @@ function drawOverlay(){
       if(hv&&pts.length){const l=pts[pts.length-1],e=closing?pts[0]:hv;g.setLineDash([6*U,5*U]);g.beginPath();g.moveTo(l.x,l.y);g.lineTo(e.x,e.y);g.stroke();g.setLineDash([]);}
       g.shadowBlur=0;pts.forEach((p,i)=>{g.beginPath();g.arc(p.x,p.y,(i===0&&closing?8:5.5)*U,0,7);g.fillStyle=i===0&&pts.length>=3?'#ff5ca8':'#fff';g.fill();g.lineWidth=2*U;g.strokeStyle='#8f7cff';g.stroke();});}
     return;}
+  if(OBJ.on){drawObjOverlay(g,U);return;}
   if(OV.drag&&OV.lines){g.strokeStyle='#ff5ca8';g.lineWidth=U;g.setLineDash([6*U,5*U]);g.beginPath();for(const x of OV.lines.x){g.moveTo(x,0);g.lineTo(x,S.h);}for(const y of OV.lines.y){g.moveTo(0,y);g.lineTo(S.w,y);}g.stroke();g.setLineDash([]);}
   if(OV.drag&&(OV.guideX||OV.guideY)){g.strokeStyle='#ff5ca8';g.lineWidth=U;g.setLineDash([6*U,5*U]);g.beginPath();if(OV.guideX){g.moveTo(S.w/2,0);g.lineTo(S.w/2,S.h);}if(OV.guideY){g.moveTo(0,S.h/2);g.lineTo(S.w,S.h/2);}g.stroke();g.setLineDash([]);}
   const ids=selIds();
@@ -2612,6 +2730,13 @@ function drawOverlay(){
       g.save();g.translate(S.w/2+T.x,S.h/2+T.y);g.rotate(T.rotation*Math.PI/180);g.shadowColor='rgba(0,0,0,.6)';g.shadowBlur=4;g.strokeStyle='#8f7cff';g.lineWidth=1.5*U;g.strokeRect(((b.ox||0)-b.w/2)*s,((b.oy||0)-b.h/2)*s,b.w*s,b.h*s);g.restore();}return;}
   const c=selClip();if(!visibleNow(c))return;const b=boxes[c.id];if(!b)return;
   const T=transformAt(c,P.t-c.start),s=T.scale/100,hw=b.w*s/2,hh=b.h*s/2;
+  // separate selection: faint outlines on the words; a selected word gets the selection outline (the text's box goes dashed, no handles)
+  if(sepOn(c)&&b.wq&&!isCropSel(c)){const ws=wordSel(c);g.save();g.translate(S.w/2+T.x,S.h/2+T.y);g.rotate(T.rotation*Math.PI/180);
+    const quad=q=>{g.beginPath();q.forEach(([x,y],j)=>j?g.lineTo(x*s,y*s):g.moveTo(x*s,y*s));g.closePath();g.stroke();};
+    g.lineWidth=U;g.setLineDash([3*U,3*U]);g.strokeStyle='rgba(255,255,255,.35)';b.wq.forEach((w,j)=>{if(w&&(!ws||j!==ws.i))quad(w.q);});g.setLineDash([]);
+    if(ws&&b.wq[ws.i]){g.setLineDash([5*U,4*U]);g.strokeStyle='rgba(143,124,255,.55)';g.strokeRect((b.ox||0)*s-hw,(b.oy||0)*s-hh,hw*2,hh*2);g.setLineDash([]);
+      g.shadowColor='rgba(0,0,0,.6)';g.shadowBlur=4;g.strokeStyle='#8f7cff';g.lineWidth=1.5*U;quad(b.wq[ws.i].q);g.restore();return;}
+    g.restore();}
   g.translate(S.w/2+T.x,S.h/2+T.y);g.rotate(T.rotation*Math.PI/180);g.translate((b.ox||0)*s,(b.oy||0)*s);// (a cropped picture's box sits off-centre)
   g.shadowColor='rgba(0,0,0,.6)';g.shadowBlur=4;g.strokeStyle='#8f7cff';g.lineWidth=1.5*U;g.strokeRect(-hw,-hh,hw*2,hh*2);g.shadowBlur=0;
   if(STF&&(STF.ax==='rcx'||STF.ax==='rcy')){const lt=P.t-c.start,B=elemBox(c,lt);// the rotation center: a point
@@ -2669,23 +2794,31 @@ function ptProj(e){const r=ovl.getBoundingClientRect();return {x:(e.clientX-r.le
 function toLocal(c,pt){const T=transformAt(c,P.t-c.start),a=-T.rotation*Math.PI/180,dx=pt.x-(S.w/2+T.x),dy=pt.y-(S.h/2+T.y);return {x:dx*Math.cos(a)-dy*Math.sin(a),y:dx*Math.sin(a)+dy*Math.cos(a),T};}
 function hitClip(c,pt){const b=boxes[c.ghost?partKey(c,c.partI):c.id];if(!b)return false;const l=toLocal(c,pt),s=l.T.scale/100;return Math.abs(l.x-(b.ox||0)*s)<=b.w*s/2&&Math.abs(l.y-(b.oy||0)*s)<=b.h*s/2;}
 function hitHandle(c,pt){const b=boxes[c.id];if(!b)return null;const {U}=ovlGeom(),l=toLocal(c,pt),s=l.T.scale/100,hw=b.w*s/2,hh=b.h*s/2,r=11*U;l.x-=(b.ox||0)*s;l.y-=(b.oy||0)*s;
-  if(Math.hypot(l.x,l.y-(-hh-26*U))<r)return 'rotate';for(const [x,y] of [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]])if(Math.hypot(l.x-x,l.y-y)<r)return 'scale';return null;}
+  if(Math.hypot(l.x,l.y-(-hh-26*U))<r)return 'rotate';for(const [x,y] of [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]])if(Math.hypot(l.x-x,l.y-y)<r){HIT_CORNER={sx:Math.sign(x),sy:Math.sign(y),hw,hh};return 'scale';}return null;}
+let HIT_CORNER=null;
+/* the resize cursor for a handle (sx, sy: -1 / 0 / 1 for its side of the box) that points the way that handle really goes on
+   screen — top-left / bottom-right ↖↘, top-right / bottom-left ↗↙, sides ↔ / ↕ — turned with the clip */
+function handleCursor(c,sx,sy,hw=1,hh=1){const T=transformAt(c,P.t-c.start),a=T.rotation*Math.PI/180,x=sx,y=sy;
+  const X=x*Math.cos(a)-y*Math.sin(a),Y=x*Math.sin(a)+y*Math.cos(a);let d=Math.atan2(Y,X)*180/Math.PI;d=((d%180)+180)%180;
+  return ['ew-resize','nwse-resize','ns-resize','nesw-resize'][Math.round(d/45)%4];}
 /* crop mode: which crop handle is at pt — {sx,sy}, each -1 / 0 / 1 (corners: both set; sides: one) */
 function hitCrop(c,pt){if(!isCropSel(c)||!visibleNow(c))return null;const b=boxes[c.id];if(!b)return null;const {U}=ovlGeom(),l=toLocal(c,pt),s=l.T.scale/100,hw=b.w*s/2,hh=b.h*s/2,
     x=l.x-(b.ox||0)*s,y=l.y-(b.oy||0)*s,r=12*U;let best=null;
   for(const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1],[0,-1],[0,1],[-1,0],[1,0]]){const dd=Math.hypot(x-sx*hw,y-sy*hh)-(sx&&sy?2*U:0);if(dd<r&&(!best||dd<best.dd))best={sx,sy,dd};}return best;}
 function topHit(pt,pick){for(const tr of S.tracks){if(tr.hidden)continue;const cl=S.clips.filter(c=>c.track===tr.id&&visibleNow(c)).sort((a,b)=>b.start-a.start);
-  for(const c of cl){if(hitClip(c,pt))return c;
+  for(const c of cl){if(hitClip(c,pt)&&(!c.matte||matteHit(c,pt)))return c;
     // a piece of a clip in parts: with pick (a click), that piece becomes the one being edited
     if(c.parts)for(const pc of [...partClips(c)].reverse())if(pc.ghost&&hitClip(pc,pt)){if(pick){setPart(c,pc.partI);dirty=true;if(SEL&&SEL.id===c.id)PART_SWITCHED=true;}return c;}}}return null;}
 let PART_SWITCHED=false;
-ovl.addEventListener('pointermove',e=>{if(DRAW.on){DRAW.hover=drawSnap(ptProj(e),e.shiftKey,e.altKey);ovl.style.cursor=nearFirst(DRAW.hover)?'pointer':'crosshair';dirty=true;return;}
+ovl.addEventListener('pointerleave',()=>{if(OBJ.on){OBJ.hover=null;dirty=true;}});
+ovl.addEventListener('pointermove',e=>{if(OBJ.on){objMove(e);return;}if(DRAW.on){DRAW.hover=drawSnap(ptProj(e),e.shiftKey,e.altKey);ovl.style.cursor=nearFirst(DRAW.hover)?'pointer':'crosshair';dirty=true;return;}
   if(OV.drag)return;const c=selClip();const pt=ptProj(e);let cur='default';
   {const hp=hitShapePt(c,pt);if(hp){ovl.style.cursor=hp.round!=null?'pointer':hp.ins!=null?'copy':'move';return;}}
   if(selIds().length>1){if(selIds().map(clipById).some(o=>visibleNow(o)&&hitClip(o,pt)))cur='move';}
-  else if(visibleNow(c)){const hc=hitCrop(c,pt);if(hc){ovl.style.cursor=hc.sx&&hc.sy?(hc.sx===hc.sy?'nwse-resize':'nesw-resize'):hc.sx?'ew-resize':'ns-resize';return;}
-    const hd=isCustomSel(c)||isCropSel(c)?null:hitHandle(c,pt);if(hd==='rotate')cur='grab';else if(hd==='scale')cur='nwse-resize';else if(hitClip(c,pt))cur='move';}if(cur==='default'&&topHit(pt))cur='pointer';ovl.style.cursor=cur;});
-ovl.addEventListener('pointerdown',e=>{
+  else if(visibleNow(c)){if(sepOn(c)&&!isCropSel(c)){const wi=hitWord(c,pt);if(wi>=0){const ws=wordSel(c);ovl.style.cursor=ws&&ws.i===wi?'move':'pointer';return;}}
+    const hc=hitCrop(c,pt);if(hc){const b=boxes[c.id];ovl.style.cursor=handleCursor(c,hc.sx,hc.sy,b?b.w:1,b?b.h:1);return;}
+    const hd=isCustomSel(c)||isCropSel(c)?null:hitHandle(c,pt);if(hd==='rotate')cur='grab';else if(hd==='scale'&&HIT_CORNER)cur=handleCursor(c,HIT_CORNER.sx,HIT_CORNER.sy,HIT_CORNER.hw,HIT_CORNER.hh);else if(hitClip(c,pt))cur='move';}if(cur==='default'&&topHit(pt))cur='pointer';ovl.style.cursor=cur;});
+ovl.addEventListener('pointerdown',e=>{if(OBJ.on){objDown(e);return;}
   if(e.button!==0)return;const pt=ptProj(e);let c=selClip(),mode=null,group=null;const ids=selIds();
   if(DRAW.on){const q=drawSnap(pt,e.shiftKey,e.altKey);if(nearFirst(q)){endShapeDraw(true);return;}DRAW.pts.push({x:Math.round(q.x),y:Math.round(q.y)});DRAW.hover=null;drawHintUpd();dirty=true;return;}
   {const hp=hitShapePt(c,pt);if(hp){const pts=c.shape.pts;let i=hp.i,moved=false;
@@ -2697,7 +2830,14 @@ ovl.addEventListener('pointerdown',e=>{
   if(e.shiftKey||e.metaKey||e.ctrlKey){const hit=topHit(pt);if(hit)toggleSel({k:'clip',id:hit.id});return;}
   if(ids.length>1){const hit=ids.map(clipById).find(o=>visibleNow(o)&&hitClip(o,pt));
     if(hit){c=hit;mode='move';group=ids.map(clipById).filter(o=>o!==hit&&visibleNow(o)).map(o=>({o,T0:transformAt(o,P.t-o.start)}));}}
-  else if(visibleNow(c)){const hc=hitCrop(c,pt);if(hc){if(P.playing)pause();OV.drag={mode:'crop',c,hc,pt0:pt,moved:false};ovl.setPointerCapture(e.pointerId);return;}
+  else if(visibleNow(c)){
+    // separate selection: a click on a word of the selected text picks that word (and drags it); off the words, back to the whole text
+    if(sepOn(c)&&!isCropSel(c)){const wi=hitWord(c,pt);
+      if(wi>=0){if(P.playing)pause();if(!WSEL||WSEL.id!==c.id||WSEL.i!==wi){WSEL={id:c.id,i:wi};buildInspector();}
+        const W=wordClip(c,wi,true),lt=localT(c),T=transformAt(c,P.t-c.start);
+        OV.drag={mode:'word',c,W,i:wi,pt0:pt,T0:T,lin:boxes[c.id].wq[wi].lin,x0:+kfVal(W,'wx',lt)||0,y0:+kfVal(W,'wy',lt)||0,moved:false};ovl.setPointerCapture(e.pointerId);dirty=true;return;}
+      if(WSEL){WSEL=null;buildInspector();dirty=true;}}
+    const hc=hitCrop(c,pt);if(hc){if(P.playing)pause();OV.drag={mode:'crop',c,hc,pt0:pt,moved:false};ovl.setPointerCapture(e.pointerId);return;}
     mode=isCustomSel(c)||isCropSel(c)?null:hitHandle(c,pt);if(!mode&&hitClip(c,pt))mode='move';}
   if(!mode){PART_SWITCHED=false;const hit=topHit(pt,true);if(hit){c=hit;mode='move';if(!SEL||SEL.id!==hit.id||SEL.ids)select({k:'clip',id:hit.id});else if(PART_SWITCHED){buildInspector();renderTimeline();}}else{select(null);return;}}
   if(P.playing)pause();
@@ -2718,6 +2858,7 @@ ovl.addEventListener('pointerdown',e=>{
 ovl.addEventListener('pointermove',e=>{const d=OV.drag;if(!d)return;const pt=ptProj(e),c=d.c;
   if(!d.moved){if(Math.hypot(pt.x-d.pt0.x,pt.y-d.pt0.y)<2)return;checkpoint();d.moved=true;if(d.mode==='move'&&!d.group)autoKeyPos(c);}
   const {U}=ovlGeom(),thr=8*U;
+  if(d.mode==='word'){wordDrag(d,pt);return;}
   if(d.mode==='move'){let nx=d.T0.x+pt.x-d.pt0.x,ny=d.T0.y+pt.y-d.pt0.y;OV.guideX=OV.guideY=false;
     OV.lines=null;const A=!d.group&&!e.altKey?clipAABB(c):null;
     if(A){const T=d.snapT||(d.snapT=snapTargets(new Set([c.id]))),ex=x=>[x-A.hx,x,x+A.hx],cx=S.w/2+Math.round(nx),cy=S.h/2+Math.round(ny),sx=snap1(ex(cx),T.X,thr),sy=snap1([cy-A.hy,cy,cy+A.hy],T.Y,thr);
@@ -2775,8 +2916,8 @@ ovl.addEventListener('pointermove',e=>{const d=OV.drag;if(!d)return;const pt=ptP
   else if(d.mode==='hd'){const l=toLocal(c,pt),G=shapePtGeom(c),p=c.shape.pts[d.i],v={x:l.x/G.s/G.w-p.x,y:l.y/G.s/G.h-p.y};p[d.h]=v;ptsCommit(c);}// only the handle being dragged moves; the point's other handle stays where it is
   else if(d.mode==='rotate'){const cx=S.w/2+d.T0.x,cy=S.h/2+d.T0.y;let r=d.T0.rotation+(Math.atan2(pt.y-cy,pt.x-cx)-d.a0)*180/Math.PI;if(e.shiftKey)r=Math.round(r/15)*15;setProp(c,'rotation',Math.round(r*10)/10);}
   dirty=true;syncInspector();});
-ovl.addEventListener('pointerup',()=>{if(OV.drag&&(OV.drag.mode==='pt'||OV.drag.mode==='hd')&&OV.drag.moved){normalizeCustom(OV.drag.c);buildInspector();}if(OV.drag&&OV.drag.moved)renderTimeline();else if(OV.drag&&OV.drag.group)select({k:'clip',id:OV.drag.c.id});OV.drag=null;OV.guideX=OV.guideY=false;OV.lines=null;dirty=true;});
-ovl.addEventListener('dblclick',e=>{const c=selClip();if(c&&c.type==='text'){tabify('Text');const ta=$('#inspBody textarea');if(ta){ta.focus();ta.select();}return;}
+ovl.addEventListener('pointerup',()=>{if(OBJ.on){objUp();return;}if(OV.drag&&(OV.drag.mode==='pt'||OV.drag.mode==='hd')&&OV.drag.moved){normalizeCustom(OV.drag.c);buildInspector();}if(OV.drag&&OV.drag.moved)renderTimeline();else if(OV.drag&&OV.drag.group)select({k:'clip',id:OV.drag.c.id});OV.drag=null;OV.guideX=OV.guideY=false;OV.lines=null;dirty=true;});
+ovl.addEventListener('dblclick',e=>{const c=selClip();if(c&&c.type==='text'){if(WSEL){WSEL=null;buildInspector();dirty=true;}tabify('Text');const ta=$('#inspBody textarea');if(ta){ta.focus();ta.select();}return;}
   // double-click a video / image clip: crop mode on (or off again)
   if(isPic(c)&&visibleNow(c)&&selIds().length<=1){if(isCropSel(c)){setCropEdit(null);return;}if(hitClip(c,ptProj(e))){setCropEdit(c.id);return;}}
   if(c&&c.type==='shape'&&c.shape.kind==='custom'&&OV.edit!==c.id&&visibleNow(c)&&hitClip(c,ptProj(e))){setPtEdit(c.id);return;}
@@ -2843,10 +2984,39 @@ function cutsOver(s){if(!cutSeen(s))return [];const ti=trackIdx(s.track),dn=S.tr
 function cutBy(c){if(c.type==='audio')return [];const ti=trackIdx(c.track);if(ti<1)return [];const up=S.tracks[ti-1];if(!up||up.hidden)return [];
   return S.clips.filter(s=>s.track===up.id&&s.start<c.start+c.dur&&s.start+s.dur>c.start&&cutSeen(s)).map(s=>({s:Math.max(s.start,c.start)-c.start,e:Math.min(s.start+s.dur,c.start+c.dur)-c.start}));}
 function mgCls(c){const o=MGI.info[c.id],k=cutOn(c)?' cutter':'';if(!o||!o.m)return k;return ' merged'+(o.l?' mg-l':'')+(o.r?' mg-r':'')+k+(o.row&&mgWholeSel(o.m)?' mg-whole':'');}
+/* filmstrip on video clips: each tile shows the frame at the point of the clip where that tile starts. Frames are grabbed in the
+   background (one hidden video per source, tiles in view first) at a step that suits the zoom, and kept as small blob URLs;
+   until a tile's frame is in, the nearest one already grabbed (or the source's thumbnail) stands in */
+const STRIP={src:{},want:new Set(),busy:false,tw:CLIP_H*16/9};
+const STRIP_Q=[1/30,.1,.25,.5,1,2,5,10,30,60,120,300];
+const stripStep=(c)=>{const d=STRIP.tw/TL.pps*(c.speed||1);return STRIP_Q.find(q=>q>=d*.5)||600;};
+function stripSrc(id){return STRIP.src[id]||(STRIP.src[id]={f:new Map(),ts:[],v:null});}
+function stripNear(e,t){const ts=e.ts;if(!ts.length)return '';let lo=0,hi=ts.length-1;while(lo<hi){const m=(lo+hi)>>1;if(ts[m]<t)lo=m+1;else hi=m;}
+  let k=lo;if(k>0&&Math.abs(ts[k-1]-t)<Math.abs(ts[k]-t))k--;return e.f.get(ts[k]);}
+function stripTiles(c){const s=SOURCES[c.src],pps=TL.pps,w=Math.max(6,c.dur*pps),n=Math.min(200,Math.ceil(w/STRIP.tw)),q=stripStep(c),e=stripSrc(c.src),out=[];
+  const x0=ORG()+c.start*pps,v0=tlScroll.scrollLeft+HEAD_W-STRIP.tw,v1=tlScroll.scrollLeft+tlScroll.clientWidth+STRIP.tw;
+  for(let k=0;k<n;k++){const lt=k*STRIP.tw/pps,st=srcTime(c,Math.min(lt,c.dur-1e-3)),tq=Math.max(0,Math.round(st/q)*q),key=+tq.toFixed(4);
+    let u=e.f.get(key);if(!u){if(x0+k*STRIP.tw<v1&&x0+(k+1)*STRIP.tw>v0)STRIP.want.add(c.src+'|'+key);u=stripNear(e,key)||(s&&s.thumb)||'';}out.push(u);}
+  if(STRIP.want.size)stripRun();return out;}
+async function stripRun(){if(STRIP.busy)return;STRIP.busy=true;let got=0,last=performance.now();
+  try{while(STRIP.want.size){const job=STRIP.want.values().next().value;STRIP.want.delete(job);const bar=job.lastIndexOf('|'),id=job.slice(0,bar),t=+job.slice(bar+1),e=stripSrc(id);
+      if(e.f.has(t))continue;const s=SOURCES[id];if(!s||s.kind!=='video'||!s.url)continue;
+      if(!e.v){const v=e.v=document.createElement('video');v.muted=true;v.preload='auto';v.src=s.url;if(!await once(v,'loadeddata',8000)){e.v=null;continue;}}
+      const v=e.v;v.currentTime=Math.min(t+SEEK_PAD,(v.duration||Infinity)-SEEK_PAD);if(!await once(v,'seeked',4000))continue;
+      const cv=document.createElement('canvas');cv.width=160;cv.height=90;const g=cv.getContext('2d'),W=v.videoWidth||s.w||160,H=v.videoHeight||s.h||90,k=Math.max(160/W,90/H);
+      g.fillStyle='#000';g.fillRect(0,0,160,90);try{g.drawImage(v,(160-W*k)/2,(90-H*k)/2,W*k,H*k);}catch(err){continue;}
+      const b=await new Promise(r=>cv.toBlob(r,'image/jpeg',.72));if(!b)continue;e.f.set(t,URL.createObjectURL(b));
+      const i=e.ts.findIndex(x=>x>t);i<0?e.ts.push(t):e.ts.splice(i,0,t);got++;
+      if(performance.now()-last>250){last=performance.now();renderTimelineSoon();}}}
+  finally{STRIP.busy=false;}if(got)renderTimelineSoon();}
+let _stripQ=0;function stripScanSoon(){if(!_stripQ)_stripQ=requestAnimationFrame(()=>{_stripQ=0;let miss=false;
+  for(const c of S.clips){if(c.type!=='video'||c.matte)continue;const n0=STRIP.want.size;stripTiles(c);if(STRIP.want.size>n0)miss=true;}if(miss)stripRun();});}
 function clipHTML(c,padTop,lanes){
   const pps=TL.pps,x=c.start*pps,w=Math.max(6,c.dur*pps),csel=isSel({k:'clip',id:c.id}),lp=linkOf(c),sel=csel||(SEL&&SEL.id===c.id)||(lp&&isSel({k:'clip',id:lp.id})),selCls=csel?'sel':sel?'sel-soft':'';
   let bg='',inner='';
-  if(c.type==='video'||c.type==='image'){const th=SOURCES[c.src]&&SOURCES[c.src].thumb;if(th)bg=`background-image:linear-gradient(180deg,rgba(8,9,14,0) 30%,rgba(8,9,14,.85)),url('${th}')`;}
+  if(c.type==='video'&&!c.matte&&SOURCES[c.src]){const ts=stripTiles(c),tw=STRIP.tw.toFixed(2);if(ts.some(Boolean))bg=`background-image:linear-gradient(180deg,rgba(8,9,14,0) 30%,rgba(8,9,14,.85)),${ts.map(u=>u?`url('${u}')`:'none').join(',')};`+
+      `background-size:100% 100%,${ts.map(()=>`${tw}px 100%`).join(',')};background-position:0 0,${ts.map((_,k)=>`${(k*STRIP.tw).toFixed(2)}px 0`).join(',')};background-repeat:no-repeat`;}
+  else if(c.type==='video'||c.type==='image'){const th=c.matte?mtThumb(c):SOURCES[c.src]&&SOURCES[c.src].thumb;if(th)bg=`background-image:linear-gradient(180deg,rgba(8,9,14,0) 30%,rgba(8,9,14,.85)),url('${th}')`;}
   else if(c.type==='text')inner=`<div class="txt-prev" style="font-family:'${c.text.font}'">${esc(c.text.content.replace(/\n/g,' '))}</div>`;
   else if(c.type==='shape')inner=`<div class="shp-prev"><img src="${shapeThumb(c)}" alt=""></div>`;
   if(c.type==='audio')inner='<div class="wave"><canvas></canvas></div>';
@@ -2865,7 +3035,7 @@ function clipHTML(c,padTop,lanes){
     for(let i=1;i<ws.length;i++)wt+=`<i class="wtick" data-wi="${i}" style="left:${(T[i]*pps).toFixed(1)}px" title="“${esc(ws[i])}” ${hlMode(c.text)==='appear'?'appears':'starts'} at ${T[i].toFixed(2)}s — drag to move"></i>`;}
   if(cb.length)inner+=cb.map(z=>`<i class="cut-zone" style="left:${(z.s*pps).toFixed(1)}px;width:${((z.e-z.s)*pps).toFixed(1)}px"></i>`).join('');
   const co=cutsOver(c);if(co.length)inner+=co.map(z=>`<i class="cut-zone cutter-zone" style="left:${(z.s*pps).toFixed(1)}px;width:${((z.e-z.s)*pps).toFixed(1)}px"></i>`).join('');
-  return `<div class="clip ${c.type} ${selCls}${TL.speedClip===c.id?' speed-mode':''}${mgCls(c)}" data-clip="${c.id}" style="left:${x.toFixed(1)}px;width:${w.toFixed(1)}px;top:${padTop}px;height:${CLIP_H}px"><div class="clip-body" style="${bg}">${inner}<div class="clip-label">${icon(TYPE_ICON[c.type],12)}${cutSeen(c)?`<span class="c-merge" title="Cutout: cuts its shape out of the track right below">${icon('scissors',11)}</span>`:MGI.info[c.id]&&MGI.info[c.id].m?`<span class="c-merge" title="Merged with ${MGI.info[c.id].n-1} other clip${MGI.info[c.id].n>2?'s':''}">${icon('merge',11)}</span>`:''}${lp?`<span class="c-link" title="Linked to its ${c.type==='audio'?'video':'audio'}">${icon('link',11)}</span>`:''}${cb.length?`<span class="c-merge cut-me" title="A Cutout shape on the track above cuts its shape out of this clip">${icon('scissors',11)}</span>`:''}<span class="cn">${esc(c.name)}</span>${c.parts?`<span class="c-parts" title="In ${c.parts.n} parts">${c.parts.n} parts</span>`:''}<span class="cd">${isMedia(c)&&(c.speed||1)!==1?Math.round(c.speed*100)+'% · ':''}${isMedia(c)&&c.rev?'⟲ ':''}${c.dur.toFixed(1)}s</span></div>${kfs}${fd.svg}</div>${tb}<div class="trim l" data-trim="l"></div><div class="trim r" data-trim="r"></div>${wt}${fd.dots}${fx}</div>`;
+  return `<div class="clip ${c.type} ${selCls}${TL.speedClip===c.id?' speed-mode':''}${mgCls(c)}" data-clip="${c.id}" style="left:${x.toFixed(1)}px;width:${w.toFixed(1)}px;top:${padTop}px;height:${CLIP_H}px"><div class="clip-body" style="${bg}">${inner}<div class="clip-label">${icon(TYPE_ICON[c.type],12)}${cutSeen(c)?`<span class="c-merge" title="Cutout: cuts its shape out of the track right below">${icon('scissors',11)}</span>`:MGI.info[c.id]&&MGI.info[c.id].m?`<span class="c-merge" title="Grouped with ${MGI.info[c.id].n-1} other clip${MGI.info[c.id].n>2?'s':''}">${icon('merge',11)}</span>`:''}${lp?`<span class="c-link" title="Linked to its ${c.type==='audio'?'video':'audio'}">${icon('link',11)}</span>`:''}${cb.length?`<span class="c-merge cut-me" title="A Cutout on the track above cuts its shape out of this clip">${icon('scissors',11)}</span>`:''}<span class="cn">${esc(c.name)}</span>${c.parts?`<span class="c-parts" title="In ${c.parts.n} parts">${c.parts.n} parts</span>`:''}<span class="cd">${isMedia(c)&&(c.speed||1)!==1?Math.round(c.speed*100)+'% · ':''}${isMedia(c)&&c.rev?'⟲ ':''}${c.dur.toFixed(1)}s</span></div>${kfs}${fd.svg}</div>${tb}<div class="trim l" data-trim="l"></div><div class="trim r" data-trim="r"></div>${wt}${fd.dots}${fx}</div>`;
 }
 
 /* ---------- real audio waveforms: each file is decoded once (resampled to 8 kHz), boiled down to 200 peak/loudness values
@@ -2951,15 +3121,15 @@ function mergeable(cs){if(cs.length<2)return false;const seen=new Set([cs[0]]),q
 // the selection plus every clip already merged with one of them
 function mergeSet(cs){const out=new Set(cs);for(const c of cs){const m=mergeOf(c);if(m)m.forEach(o=>out.add(o));}return [...out];}
 function doMerge(){const cs=mergeSet(selIds().map(clipById).filter(Boolean));
-  if(!mergeable(cs)){toast('Merge clips that touch side by side on a track, or overlap in time on other tracks');return;}
-  checkpoint();const m=uid('m');cs.forEach(c=>c.merge=m);setSelIds(cs.map(c=>c.id));toast(`Merged ${cs.length} clips`);}
+  if(!mergeable(cs)){toast('Group clips that touch side by side on a track, or overlap in time on other tracks');return;}
+  checkpoint();const m=uid('m');cs.forEach(c=>c.merge=m);setSelIds(cs.map(c=>c.id));toast(`Grouped ${cs.length} clips`);}
 function unmerge(m){for(const c of S.clips)if(c.merge===m)delete c.merge;}
 function normMerges(){const n={};for(const c of S.clips)if(c.merge)n[c.merge]=(n[c.merge]||0)+1;for(const c of S.clips)if(c.merge&&n[c.merge]<2)delete c.merge;}
 const trackIdx=id=>S.tracks.findIndex(t=>t.id===id);// 0 is the top track (drawn last)
 const mgBelow=c=>{if(!c.merge)return [];const ti=trackIdx(c.track);return S.clips.filter(o=>o!==c&&o.merge===c.merge&&o.type!=='audio'&&trackIdx(o.track)>ti);};
-/* a shape that cuts itself out of the one track right below it: only when its Cutout switch is on (never with Mask). Merging
+/* a shape or text that cuts itself out of the one track right below it: only when its Cutout switch is on (never with a shape's Mask). Merging
    doesn't turn it on. */
-const cutOn=c=>c.type==='shape'&&!!c.shape&&!c.shape.invert&&c.shape.cut===true;
+const cutOn=c=>(c.type==='shape'&&!!c.shape&&!c.shape.invert&&c.shape.cut===true)||(c.type==='text'&&!!c.text&&!c.text.invert&&c.text.cut===true);
 const isCutter=(c,lt)=>cutOn(c);
 // the cutters over clip c at time t: Cutout shapes on the track right above c's (shown), on screen now
 function cuttersFor(c,t){const ti=trackIdx(c.track);if(ti<1)return [];const up=S.tracks[ti-1];if(!up||up.hidden)return [];
@@ -3056,7 +3226,7 @@ function autoScroll(){const x=ORG()+P.t*TL.pps,vl=tlScroll.scrollLeft,vw=tlScrol
 tlScroll.addEventListener('scroll',()=>{if(!P.exporting&&!(performance.now()<(TL.noPush||0))){const sl=tlScroll.scrollLeft,vw=tlScroll.clientWidth,lo=sl+HEAD_W+8,hi=sl+vw-8,ax=ORG()+P.t*TL.pps;
     // pushed to the frame just past the edge (left: down, right: up), so it sits on the edge instead of jittering a part-frame in
     if(hi>lo&&(ax<lo||ax>hi)){const f=((ax<lo?lo:hi)-ORG())/TL.pps*S.fps;seek(Math.max(0,(ax<lo?Math.floor(f+1e-6):Math.ceil(f-1e-6))/S.fps),true);}}
-  renderTicks();updatePlayheadUI();
+  renderTicks();updatePlayheadUI();stripScanSoon();
   if(tlScroll.scrollLeft+tlScroll.clientWidth>tlScroll.scrollWidth-300){TL.extent=TL.total+2*tlScroll.clientWidth/TL.pps;renderTimeline();}});
 function centerPlayhead(smooth=true){tlScroll.scrollTo({left:ORG()+P.t*TL.pps-HEAD_W-(tlScroll.clientWidth-HEAD_W)/2,behavior:smooth?'smooth':'auto'});}
 function timeAtClientX(x){const r=tlContent.getBoundingClientRect();return Math.max(0,fq((x-r.left-ORG())/TL.pps));}
@@ -3227,7 +3397,7 @@ window.addEventListener('resize',applyTlH);applyTlH();
 /* =====================================================================
    ACTIONS
    ===================================================================== */
-function select(s){if(OV.edit&&(!s||s.id!==OV.edit||s.ids||s.k!=='clip'))OV.edit=null;if(OV.crop&&(!s||s.id!==OV.crop||s.ids||s.k!=='clip'))OV.crop=null;SEL=s;renderTimeline();buildInspector();dirty=true;}
+function select(s){WSEL=null;if(OV.edit&&(!s||s.id!==OV.edit||s.ids||s.k!=='clip'))OV.edit=null;if(OV.crop&&(!s||s.id!==OV.crop||s.ids||s.k!=='clip'))OV.crop=null;SEL=s;renderTimeline();buildInspector();dirty=true;}
 /* multi-selection: SEL={k:'clip',id:<primary>,ids:[...]} when more than one clip is selected */
 /* A selection item is {k:'clip',id} | {k:'fx',id:<clip>,fx} | {k:'trans',id:<owner clip>,side}. A multi-selection keeps them all in
    SEL.items (SEL itself mirrors the first item; SEL.ids lists the selected clips). */
@@ -3254,13 +3424,15 @@ function addText(o={}){checkpoint();const {tr,t0,dur}=overlaySlot(o);
   ensureFont(c.text.font);S.clips.push(c);select({k:'clip',id:c.id});if(!o.quiet)toast(`Text added on “${S.tracks.find(t=>t.id===tr).name}”`);}
 /* ---------- shapes ---------- */
 /* projects saved before a property existed get its default (and an empty keyframe list) */
-function fixLook(o,d=newClip('x').p){if(!o)return;if(!o.kf)o.kf={};if(!o.p)o.p={};for(const k of PROPS){if(!o.kf[k])o.kf[k]=[];if(o.p[k]==null)o.p[k]=d[k];}}
+function fixLook(o,d=newClip('x').p){if(!o)return;if(!o.kf)o.kf={};if(!o.p)o.p={};for(const k of PROPS){if(!o.kf[k])o.kf[k]=[];if(o.p[k]==null&&!TXP[k])o.p[k]=d[k];}}
 function fixClip(c){const d=newClip('x').p;if(!c.kf)c.kf={};if(!c.p)c.p={};const oldGlow=c.text&&'glow' in c.text&&c.glow==null;
   fixLook(c,d);
   // a clip in parts keeps the other parts' settings (and the whole clip's) aside: they need the newer properties too
   if(c.parts){for(const st of c.parts.list||[])fixLook(st,d);fixLook(c.parts.base,d);}
   // glow used to be a text-only setting, its blur set by the text size and the intensity: keep it looking the same
-  if(oldGlow){c.glow=!!c.text.glow;delete c.text.glow;if(c.glow)c.p.glowB=Math.round((c.text.size||180)*.35*(.5+Math.max(0,c.p.glowI??50)/100));}}
+  if(oldGlow){c.glow=!!c.text.glow;delete c.text.glow;if(c.glow)c.p.glowB=Math.round((c.text.size||180)*.35*(.5+Math.max(0,c.p.glowI??50)/100));}
+  // Sped Up first kept its setting as Speed (rate): it's Amount now
+  for(const e of c.fx||[])if(e.type==='spedup'&&e.params&&e.params.amount==null){e.params.amount=+e.params.rate||125;delete e.params.rate;if(e.kf&&e.kf.rate){e.kf.amount=e.kf.rate;delete e.kf.rate;}}}
 function addShape(pre,o={}){checkpoint();const {tr,t0,dur}=overlaySlot(o);
   const c=newClip('shape',{track:tr,start:t0,dur,name:pre.name,shape:{kind:pre.kind,n:pre.n||5,inner:pre.inner??.5,noFill:false,invert:false,pts:pre.pts||null}});
   c.p.bw=pre.w;c.p.bh=pre.h;c.p.rad=pre.rad||0;if(o.x!=null){c.p.x=o.x;c.p.y=o.y;}
@@ -3356,7 +3528,7 @@ function nudge(dx,dy,rep){const c=selClip(),ai=activePt(c);
 /* point editing is a mode: Edit points turns it on for one shape, Done (or Enter / Esc, or selecting something else) turns it off */
 function setPtEdit(id){OV.edit=id;OV.pt=null;dirty=true;buildInspector();}
 /* crop mode (double-click a video / image clip): its corners and sides become crop handles; Done, Enter / Esc or a double-click ends it */
-const isCropSel=c=>isPic(c)&&OV.crop===c.id;
+const isCropSel=c=>(isPic(c)||(c&&c.type==='text'))&&OV.crop===c.id;
 function setCropEdit(id){OV.crop=id;dirty=true;buildInspector();}
 const activePt=c=>OV.pt&&c&&OV.pt.id===c.id&&c.shape.pts&&OV.pt.i<c.shape.pts.length?OV.pt.i:null;
 function hitShapePt(c,pt){if(!isCustomSel(c))return null;const {U}=ovlGeom(),G=shapePtGeom(c);
@@ -3423,6 +3595,8 @@ function splitClip(c,t){if(t<=c.start+.05||t>=c.start+c.dur-.05)return null;cons
   c.fx=c.fx.filter(e=>e.grp||e.off<d-.05).map(e=>e.grp?{...e,off:0,dur:d}:({...e,kf:fxKfSplit(e,0),dur:Math.min(e.dur,d-e.off)}));};
   // a clip in parts: each part is cut the same way (the second half's parts are their own copies)
   if(c.parts){const k0=c.parts.cur;for(let i=0;i<c.parts.n;i++){setPart(c,i);setPart(b,i);vis();}setPart(c,k0);setPart(b,k0);}else vis();
+  if(c.text&&c.text.wd)for(const i in c.text.wd){const A=c.text.wd[i],Bw=b.text.wd[i],o={p:A.p,kf:A.kf,ease:c.ease,text:null};
+    for(const k in A.kf){const arr=A.kf[k];if(!arr.length)continue;const v=kfVal(o,k,d);Bw.kf[k]=[{t:0,v},...arr.filter(f=>f.t>d+KF_EPS).map(f=>({t:f.t-d,v:f.v}))];A.kf[k]=[...arr.filter(f=>f.t<d-KF_EPS),{t:d,v}];}}
   c.dur=d;eachPart(c,clampInner);eachPart(b,clampInner);S.clips.push(b);return b;}
 function doSplit(){const c=selClip(),under=x=>P.t>x.start+.05&&P.t<x.start+x.dur-.05,sel=selIds().map(clipById).filter(under);let targets=sel.length>1?sel:c&&P.t>c.start&&P.t<c.start+c.dur?[c]:S.clips.filter(under);
   if(!targets.length){toast('Move the playhead over a clip to split it');return;}checkpoint();targets=withLinked(targets.map(x=>x.id)).map(clipById).filter(under);const nb=new Map();for(const x of targets){const b=splitClip(x,P.t);if(b)nb.set(x.id,b);}
@@ -3464,6 +3638,413 @@ function dupAtEnd(c){const src=clipById(c.id);if(!src)return;checkpoint();const 
   if(b.type==='text'&&b.text&&b.text.hl&&b.text.hl.on){const n=textWords(b.text.content).length,i=hlAt(src,lt).i;
     b.text.hl.times=Array.from({length:n},(_,j)=>j<=i?0:b.dur+1);if(b.text.hl.anim==='pop')b.text.hl.anim='cut';b.text.hl.fade=0;}
   ensureFree(b);S.clips.push(b);select({k:'clip',id:b.id});refreshAll();toast('Duplicated at its last frame');}
+/* =====================================================================
+   OBJECT LAYERS — Separate object… (right-click a video or image clip). Paint over what you want to lift out: the selection
+   grows from your paint out to the object's edges by colour and contrast (no AI: a geodesic split between the object and the
+   background), onto a copy of the clip on its own track just above, with an empty track between the two, so text can go
+   behind the object. In a video the selection then follows the object frame by frame: each piece is lined up with where it
+   moved to, then its edges are found again in a narrow band around it. Refine object… fixes a frame (and re-follows from there).
+   The cut-outs (mattes: one mask per source frame) live in IndexedDB, too big for the project's localStorage; a clip only
+   names its matte (c.matte). Edge softness (mSoft, px) and Grow / shrink (mGrow, matte px) are applied when it's drawn.
+   ===================================================================== */
+const MATTES={},MT_LOAD={};
+const MTDB={_p:null,open(){return this._p||(this._p=new Promise((res,rej)=>{const r=indexedDB.open('craftcut-mattes',1);r.onupgradeneeded=()=>r.result.createObjectStore('m',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);}));},
+  put(rec){return this.open().then(db=>new Promise((res,rej)=>{const t=db.transaction('m','readwrite');t.objectStore('m').put(rec);t.oncomplete=()=>res();t.onerror=t.onabort=()=>rej(t.error);}));},
+  get(id){return this.open().then(db=>new Promise((res,rej)=>{const r=db.transaction('m','readonly').objectStore('m').get(id);r.onsuccess=()=>res(r.result||null);r.onerror=()=>rej(r.error);}));}};
+// a mask is stored run-length coded: alternating runs of 0 and 1 (starting with 0), each length a 7-bit varint
+function rleEnc(m){const out=[];let v=0,run=0;const put=n=>{while(n>=128){out.push(n&127|128);n=Math.floor(n/128);}out.push(n);};
+  for(let i=0;i<m.length;i++){const b=m[i]?1:0;if(b===v)run++;else{put(run);v=b;run=1;}}put(run);return Uint8Array.from(out);}
+function rleDec(r,N){const m=new Uint8Array(N);let p=0,v=0,i=0;while(i<r.length&&p<N){let n=0,k=1,b;do{b=r[i++];n+=(b&127)*k;k*=128;}while(b&128);if(v)m.fill(1,p,Math.min(N,p+n));p+=n;v^=1;}return m;}
+function saveMatte(m){MATTES[m.id]=m;return MTDB.put({id:m.id,w:m.w,h:m.h,sw:m.sw||m.w,sh:m.sh||m.h,v:m.v||1,fps:m.fps,frames:m.frames,thumb:m.thumb||''}).catch(()=>toast('Couldn’t store the object’s cut-out — browser storage may be full'));}
+function loadMatte(id){if(MATTES[id])return Promise.resolve(MATTES[id]);
+  return MT_LOAD[id]||(MT_LOAD[id]=MTDB.get(id).then(r=>{if(r){MATTES[id]=r;dirty=true;}return r;}).catch(()=>null).finally(()=>{delete MT_LOAD[id];}));}
+/* the timeline picture of an object layer: just the object (the rest see-through), from one frame of its cut-out — made when the
+   object is separated or refined, or worked out the first time an older one is shown */
+function objThumbOf(D,M,w,h){const t=document.createElement('canvas');t.width=w;t.height=h;const tg=t.getContext('2d'),im=tg.createImageData(w,h);
+  for(let i=0,j=0;i<M.length;i++,j+=4){const a=M[i]>1?M[i]:M[i]*255;if(a){im.data[j]=D[j];im.data[j+1]=D[j+1];im.data[j+2]=D[j+2];im.data[j+3]=a;}}tg.putImageData(im,0,0);
+  const c=document.createElement('canvas');c.width=160;c.height=90;const g=c.getContext('2d'),s=Math.min(160/w,90/h);g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+  g.drawImage(t,(160-w*s)/2,(90-h*s)/2,w*s,h*s);return c.toDataURL('image/png');}
+function mtThumb(c){const m=MATTES[c.matte];if(!m){loadMatte(c.matte).then(r=>{if(r)renderTimelineSoon();});return '';}if(m.thumb)return m.thumb;
+  if(!m._tg){m._tg=true;(async()=>{const ks=Object.keys(m.frames).map(Number).sort((a,b)=>a-b).filter(k=>m.frames[k].length>(m.v>=2?3:2));const i=ks[ks.length>>1];if(i==null)return;
+      const s0=SOURCES[c.src]||await ensureSource(c.src);if(!s0)return;let el=s0.el,v=null;
+      if(s0.kind==='video'){v=document.createElement('video');v.muted=true;v.preload='auto';v.src=s0.url;if(v.readyState<2)await once(v,'loadeddata',8000);v.currentTime=Math.min(i/m.fps+SEEK_PAD,(v.duration||Infinity)-SEEK_PAD);await once(v,'seeked',4000);el=v;}
+      try{m.thumb=objThumbOf(objGrab(el,m.w,m.h),mtDecode(m,i),m.w,m.h);saveMatte(m);renderTimelineSoon();}catch(e){}
+      if(v){v.removeAttribute('src');v.load();}})();}
+  return '';}
+const ensureMattes=()=>Promise.all([...new Set(S.clips.map(c=>c.matte).filter(Boolean))].map(loadMatte));
+// which of the matte's frames is shown at clip time lt (a still has just one)
+const mtIdx=(m,c,lt)=>m.fps?Math.floor(srcTime(c,lt)*m.fps+1e-3):0;
+const MT_CACHE=new Map();
+/* the matte for clip time lt as a canvas (alpha = the object), Grow / shrink applied; null: nothing to show (no object here) */
+function matteCanvas(c,lt){const m=MATTES[c.matte];if(!m){loadMatte(c.matte);return null;}
+  const i0=mtIdx(m,c,lt),i=m.frames[i0]?i0:m.fps&&m.frames[i0-1]?i0-1:m.fps&&m.frames[i0+1]?i0+1:null;if(i==null)return null;
+  const gr=Math.round(c.mGrow||0),key=c.matte+':'+i+':'+gr;let cv=MT_CACHE.get(key);if(cv){MT_CACHE.delete(key);MT_CACHE.set(key,cv);return cv;}
+  let a=mtDecode(m,i);if(gr)a=alphaMorph(a,m.w,m.h,gr);
+  cv=document.createElement('canvas');cv.width=m.w;cv.height=m.h;const g=cv.getContext('2d'),im=g.createImageData(m.w,m.h);
+  for(let k=0,j=3;k<a.length;k++,j+=4)im.data[j]=a[k];g.putImageData(im,0,0);cv._a=a;
+  MT_CACHE.set(key,cv);if(MT_CACHE.size>24)MT_CACHE.delete(MT_CACHE.keys().next().value);return cv;}
+/* cut the picture just drawn (whole picture's box x,y,w,h, in the clip's own units) down to its object */
+function applyMatte(g,c,lt,x,y,w,h){const M=matteCanvas(c,lt);g.save();g.globalAlpha=1;g.globalCompositeOperation='destination-in';
+  if(!M){g.setTransform(1,0,0,1,0,0);g.fillStyle='rgba(0,0,0,0)';g.fillRect(0,0,g.canvas.width,g.canvas.height);g.restore();return;}
+  const sf=Math.max(0,+c.mSoft||0);if(sf>.05){const t=g.getTransform();g.filter=`blur(${(sf*Math.hypot(t.a,t.b)).toFixed(2)}px)`;}
+  g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.drawImage(M,x,y,w,h);g.restore();}
+/* a video object layer lined up with its clip (same file, timing, speed, direction) plays from that clip's video element, so the
+   two can never drift apart while playing */
+function mtTwin(c){if(!c.matte||c.type!=='video')return null;
+  for(const o of S.clips)if(o!==c&&!o.matte&&o.type==='video'&&o.src===c.src&&Math.abs(o.start-c.start)<1e-4&&Math.abs(o.dur-c.dur)<1e-4&&Math.abs((o.in||0)-(c.in||0))<1e-4&&(o.speed||1)===(c.speed||1)&&!!o.rev===!!c.rev)return o;
+  return null;}
+/* is the object (not just its box) under pt — clicking the empty part of an object layer reaches what's below */
+function matteHit(c,pt){const m=MATTES[c.matte],s0=SOURCES[c.src];if(!m||!s0||!s0.w)return true;const lt=P.t-c.start,M=matteCanvas(c,lt);if(!M)return false;
+  const fb=stretchBox(c,lt,fitBox(s0.w,s0.h)),l=toLocal(c,pt),s=l.T.scale/100||1,u=(l.x/s-(fb.ox||0)+fb.w/2)/fb.w,v=(l.y/s-(fb.oy||0)+fb.h/2)/fb.h;
+  const x=Math.floor(u*m.w),y=Math.floor(v*m.h);if(x<0||y<0||x>=m.w||y>=m.h)return false;
+  // a few pixels of slack round thin parts
+  for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<m.w&&Y<m.h&&M._a[Y*m.w+X]>127)return true;}return false;}
+
+/* ---------- the selection itself ---------- */
+const OBJ_RES=640;// the long side of the frame the selection works on (and of the stored masks)
+const objDims=(iw,ih)=>{const k=Math.min(1,OBJ_RES/Math.max(iw,ih));return {w:Math.max(8,Math.round(iw*k)),h:Math.max(8,Math.round(ih*k))};};
+const OBJ_CV=document.createElement('canvas');
+function objGrab(el,w,h){if(OBJ_CV.width!==w||OBJ_CV.height!==h){OBJ_CV.width=w;OBJ_CV.height=h;}const g=OBJ_CV.getContext('2d',{willReadFrequently:true});
+  g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.clearRect(0,0,w,h);g.drawImage(el,0,0,w,h);return g.getImageData(0,0,w,h).data;}
+function ObjHeap(n){this.k=new Float64Array(Math.max(16,n));this.v=new Int32Array(Math.max(16,n));this.n=0;}
+ObjHeap.prototype.push=function(key,val){if(this.n>=this.k.length){const k=new Float64Array(this.k.length*2);k.set(this.k);this.k=k;const v=new Int32Array(this.v.length*2);v.set(this.v);this.v=v;}
+  const K=this.k,V=this.v;let i=this.n++;while(i>0){const p=(i-1)>>1;if(K[p]<=key)break;K[i]=K[p];V[i]=V[p];i=p;}K[i]=key;V[i]=val;};
+ObjHeap.prototype.pop=function(){const K=this.k,V=this.v,top=V[0],n=--this.n;if(n>0){const key=K[n],val=V[n];let i=0;
+    for(;;){let l=2*i+1;if(l>=n)break;if(l+1<n&&K[l+1]<K[l])l++;if(K[l]>=key)break;K[i]=K[l];V[i]=V[l];i=l;}K[i]=key;V[i]=val;}return top;};
+/* distance (px) from each pixel where m is v to the nearest pixel where it isn't (chamfer 3-4); 0 elsewhere */
+function objDist(m,w,h,v){const N=w*h,d=new Float32Array(N),BIG=1e9;for(let i=0;i<N;i++)d[i]=(m[i]?1:0)===v?BIG:0;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;if(!d[i])continue;let b=d[i];if(x>0)b=Math.min(b,d[i-1]+3);
+    if(y>0){b=Math.min(b,d[i-w]+3);if(x>0)b=Math.min(b,d[i-w-1]+4);if(x<w-1)b=Math.min(b,d[i-w+1]+4);}d[i]=b;}
+  for(let y=h-1;y>=0;y--)for(let x=w-1;x>=0;x--){const i=y*w+x;if(!d[i])continue;let b=d[i];if(x<w-1)b=Math.min(b,d[i+1]+3);
+    if(y<h-1){b=Math.min(b,d[i+w]+3);if(x<w-1)b=Math.min(b,d[i+w+1]+4);if(x>0)b=Math.min(b,d[i+w-1]+4);}d[i]=b;}
+  for(let i=0;i<N;i++)d[i]/=3;return d;}
+// grow (r > 0) or shrink (r < 0) a mask by r px
+function objMorph(a,w,h,r){const o=new Uint8Array(a.length);if(r>0){const d=objDist(a,w,h,0);for(let i=0;i<a.length;i++)o[i]=a[i]||d[i]<=r?1:0;}
+  else{const d=objDist(a,w,h,1);for(let i=0;i<a.length;i++)o[i]=a[i]&&d[i]>-r?1:0;}return o;}
+/* the connected pieces of a mask (4-neighbours): lab = piece of each pixel (-1: none), out = [{px, x0,y0,x1,y1}] */
+function objComps(m,w,h){const N=w*h,lab=new Int32Array(N).fill(-1),out=[],st=new Int32Array(N);
+  for(let i=0;i<N;i++){if(!m[i]||lab[i]>=0)continue;const id=out.length,px=[];let sp=0,x0=w,y0=h,x1=0,y1=0;st[sp++]=i;lab[i]=id;
+    while(sp){const p=st[--sp];px.push(p);const x=p%w,y=(p-x)/w;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      if(x>0&&m[p-1]&&lab[p-1]<0){lab[p-1]=id;st[sp++]=p-1;}if(x<w-1&&m[p+1]&&lab[p+1]<0){lab[p+1]=id;st[sp++]=p+1;}
+      if(y>0&&m[p-w]&&lab[p-w]<0){lab[p-w]=id;st[sp++]=p-w;}if(y<h-1&&m[p+w]&&lab[p+w]<0){lab[p+w]=id;st[sp++]=p+w;}}
+    out.push({px,x0,y0,x1,y1});}
+  return {lab,out};}
+// colour histograms: 32 levels a channel; smoothed one level each way, so near colours count as alike
+const OBJ_NB=32768,objBin=(D,j)=>(D[j]>>3)<<10|(D[j+1]>>3)<<5|(D[j+2]>>3);
+function objHBlur(H){const T=new Float32Array(OBJ_NB);for(const st of [1024,32,1]){for(let i=0;i<OBJ_NB;i++){const c=(i/st|0)%32;T[i]=H[i]*2+(c>0?H[i-st]:0)+(c<31?H[i+st]:0);}H.set(T);}}
+const OBJ_DX=[1,-1,0,0,1,1,-1,-1],OBJ_DY=[0,0,1,-1,1,-1,1,-1],OBJ_DL=[1,1,1,1,1.4142,1.4142,1.4142,1.4142];
+/* following the object into the next frame: each piece of the last mask is lined up (the shift whose pixels match best, coarse to
+   fine, starting from how far it moved last time), then the object is found again in a band round the moved mask */
+const objGray=(D,N)=>{const G=new Uint8Array(N);for(let i=0,j=0;i<N;i++,j+=4)G[i]=(D[j]*77+D[j+1]*150+D[j+2]*29)>>8;return G;};
+function objShrink4(G,w,h){const w4=Math.ceil(w/4),h4=Math.ceil(h/4),o=new Float32Array(w4*h4),n=new Float32Array(w4*h4);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const k=(y>>2)*w4+(x>>2);o[k]+=G[y*w+x];n[k]++;}for(let k=0;k<o.length;k++)o[k]/=n[k]||1;return {g:o,w:w4,h:h4};}
+function objShift(Gp,Gc,w,h,px,init,R,C){// C: the coarse (¼) copies {p,c}
+  const fit=(gp,gc,W,H,xs,ys,dx,dy)=>{let s=0;for(let k=0;k<xs.length;k++){const x=xs[k]+dx,y=ys[k]+dy;s+=x<0||y<0||x>=W||y>=H?80:Math.abs(gp[ys[k]*W+xs[k]]-gc[y*W+x]);}return s/xs.length;};
+  // coarse: one sample per ¼-size cell the piece covers
+  const seen=new Set(),cx=[],cy=[];for(const p of px){const x=p%w,y=(p-x)/w,k=(y>>2)*C.w+(x>>2);if(!seen.has(k)){seen.add(k);cx.push(x>>2);cy.push(y>>2);}}
+  let bx=Math.round(init[0]/4),by=Math.round(init[1]/4),best=Infinity;const r4=Math.ceil(R/4),ix=bx,iy=by;
+  for(let dy=-r4;dy<=r4;dy++)for(let dx=-r4;dx<=r4;dx++){const v=fit(C.p.g,C.c.g,C.w,C.h,cx,cy,ix+dx,iy+dy)+.02*(dx*dx+dy*dy)/(r4*r4);if(v<best){best=v;bx=ix+dx;by=iy+dy;}}
+  // fine: full size, at most ~1500 samples, ±5 round the coarse answer
+  const st=Math.max(1,Math.floor(px.length/1500)),fx=[],fy=[];for(let k=0;k<px.length;k+=st){const p=px[k],x=p%w;fx.push(x);fy.push((p-x)/w);}
+  let ox=bx*4,oy=by*4;best=Infinity;const fx0=ox,fy0=oy;
+  for(let dy=-5;dy<=5;dy++)for(let dx=-5;dx<=5;dx++){const v=fit(Gp,Gc,w,h,fx,fy,fx0+dx,fy0+dy);if(v<best){best=v;ox=fx0+dx;oy=fy0+dy;}}
+  return [ox,oy];}
+function objTrack(st,D,w,h){const N=w*h,Gc=objGray(D,N),Gp=st.G||objGray(st.D,N),C={p:st.C||objShrink4(Gp,w,h),c:objShrink4(Gc,w,h)};C.w=C.c.w;C.h=C.c.h;
+  const {out:cs}=objComps(st.M,w,h),pred=new Uint8Array(N),vel=[],R=Math.max(10,Math.round(.12*Math.max(w,h)));let big=0;
+  for(const pc of cs){if(pc.px.length<6)continue;let sx=0,sy=0;for(const p of pc.px){const x=p%w;sx+=x;sy+=(p-x)/w;}const mx=sx/pc.px.length,my=sy/pc.px.length;
+    // its last movement: from the nearest piece last time
+    let init=[0,0],bd=Infinity;for(const v of st.vel||[]){const dd=Math.hypot(v.x-mx,v.y-my);if(dd<bd&&dd<Math.max(30,Math.sqrt(pc.px.length))){bd=dd;init=[v.vx,v.vy];}}
+    const [dx,dy]=objShift(Gp,Gc,w,h,pc.px,init,R,C);
+    for(const p of pc.px){const x=p%w+dx,y=(p-p%w)/w+dy;if(x>=0&&y>=0&&x<w&&y<h)pred[y*w+x]=1;}
+    vel.push({x:mx+dx,y:my+dy,vx:dx,vy:dy});big=Math.max(big,pc.px.length);}
+  let any=false;for(let i=0;i<N;i++)if(pred[i]){any=true;break;}
+  if(!any)return {D,G:Gc,C:C.c,M:pred,vel:[],ref:st.ref};
+  // the band: r px either side of the moved mask is worked out again; past 4r outside is plain background
+  const r=clamp(Math.round(.07*Math.sqrt(big)),3,14),din=objDist(pred,w,h,1),dout=objDist(pred,w,h,0),seed=new Uint8Array(N);
+  // a piece thinner than the band keeps its middle as object (its core is what's deeper than half its own thickness)
+  const {lab:pl,out:ps}=objComps(pred,w,h),core=ps.map(()=>0);for(let i=0;i<N;i++)if(pl[i]>=0&&din[i]>core[pl[i]])core[pl[i]]=din[i];
+  for(let i=0;i<N;i++){if(pred[i]){if(din[i]>Math.min(r,core[pl[i]]*.5))seed[i]=1;}else if(dout[i]>4*r)seed[i]=4;else if(dout[i]>r)seed[i]=2;}
+  /* the object's own colours (from the frame you painted on) against the background's here (the ring round it): what was
+     object last frame but doesn't look like it any more (background the selection has picked up) isn't trusted as object */
+  if(!st.ref){st.ref=new Float32Array(OBJ_NB);let n=0;for(let i=0,j=0;i<N;i++,j+=4)if(st.M[i]){st.ref[objBin(st.D,j)]++;n++;}objHBlur(st.ref);const s=1/Math.max(1,n*64);for(let i=0;i<OBJ_NB;i++)st.ref[i]*=s;}
+  {const hb=new Float32Array(OBJ_NB);let n=0;for(let i=0,j=0;i<N;i++,j+=4)if(seed[i]===2){hb[objBin(D,j)]++;n++;}
+    if(n){objHBlur(hb);const s=1/(n*64);for(let i=0,j=0;i<N;i++,j+=4)if(seed[i]===1){const b=objBin(D,j),f=st.ref[b]+1e-7,g=hb[b]*s+1e-7;if(f/(f+g)<.3)seed[i]=0;}}}
+  const M=objCut(D,w,h,seed,{hole:.01});
+  return {D,G:Gc,C:C.c,M,vel,ref:st.ref};}
+
+/* max-flow / min-cut on a pixel grid (Boykov–Kolmogorov): nodes are pixels, nb[i*8+k] the k-th neighbour (-1: none),
+   cap[i*8+k] the capacity from i to that neighbour, tr[i] the terminal capacity (> 0 from the source, < 0 to the sink).
+   Returns a Uint8Array: 1 = source side. */
+const MF_OPP=[1,0,3,2,7,6,5,4];
+function maxflowGrid(N,nb,cap,tr){const rc=cap,TR=tr,NONE=-1,TERM=-2,ORPH=-3;
+  const par=new Int32Array(N).fill(NONE),sink=new Uint8Array(N),ts=new Int32Array(N),dist=new Int32Array(N);
+  const sis=a=>{const j=nb[a];return j*8+MF_OPP[a&7];};
+  let q=new Int32Array(Math.max(1024,N*2)),qh=0,qt=0;const inq=new Uint8Array(N);
+  const act=i=>{if(inq[i])return;inq[i]=1;if(qt>=q.length){const n=new Int32Array(q.length*2);n.set(q.subarray(qh,qt));qt-=qh;qh=0;q=n;}else if(qt===q.length&&qh>0){}q[qt++]=i;};
+  const deq=()=>{while(qh<qt){const i=q[qh++];inq[i]=0;if(qh>65536&&qh*2>qt){q.copyWithin(0,qh,qt);qt-=qh;qh=0;}if(par[i]!==NONE)return i;}return -1;};
+  for(let i=0;i<N;i++){if(TR[i]>0){sink[i]=0;par[i]=TERM;act(i);ts[i]=0;dist[i]=1;}else if(TR[i]<0){sink[i]=1;par[i]=TERM;act(i);ts[i]=0;dist[i]=1;}}
+  let TIME=0;const orph=[];let flow=0;
+  const mkOrph=i=>{par[i]=ORPH;orph.push(i);};
+  let cur=-1;
+  for(;;){let i=cur;if(i>=0&&par[i]===NONE)i=-1;if(i<0){i=deq();if(i<0)break;}cur=-1;
+    let af=-1;const b=i*8;
+    if(!sink[i]){for(let k=0;k<8;k++){const a=b+k;if(rc[a]<=0)continue;const j=nb[a];if(j<0)continue;
+        if(par[j]===NONE){sink[j]=0;par[j]=sis(a);ts[j]=ts[i];dist[j]=dist[i]+1;act(j);}
+        else if(sink[j]){af=a;break;}
+        else if(ts[j]<=ts[i]&&dist[j]>dist[i]){par[j]=sis(a);ts[j]=ts[i];dist[j]=dist[i]+1;}}}
+    else{for(let k=0;k<8;k++){const a=b+k,j=nb[a];if(j<0)continue;const sa=sis(a);if(rc[sa]<=0)continue;
+        if(par[j]===NONE){sink[j]=1;par[j]=sa;ts[j]=ts[i];dist[j]=dist[i]+1;act(j);}
+        else if(!sink[j]){af=sa;break;}
+        else if(ts[j]<=ts[i]&&dist[j]>dist[i]){par[j]=sa;ts[j]=ts[i];dist[j]=dist[i]+1;}}}
+    TIME++;
+    if(af<0)continue;
+    cur=i;
+    // augment along source … tail(af) → head(af) … sink
+    const p=af>>3,qn=nb[af];let bn=rc[af];
+    for(let x=p;;){const pa=par[x];if(pa===TERM){if(TR[x]<bn)bn=TR[x];break;}const s=sis(pa);if(rc[s]<bn)bn=rc[s];x=nb[pa];}
+    for(let x=qn;;){const pa=par[x];if(pa===TERM){if(-TR[x]<bn)bn=-TR[x];break;}if(rc[pa]<bn)bn=rc[pa];x=nb[pa];}
+    rc[sis(af)]+=bn;rc[af]-=bn;
+    for(let x=p;;){const pa=par[x];if(pa===TERM){TR[x]-=bn;if(TR[x]<=0){TR[x]=0;mkOrph(x);}break;}const s=sis(pa);rc[pa]+=bn;rc[s]-=bn;if(rc[s]<=0){rc[s]=0;mkOrph(x);}x=nb[pa];}
+    for(let x=qn;;){const pa=par[x];if(pa===TERM){TR[x]+=bn;if(TR[x]>=0){TR[x]=0;mkOrph(x);}break;}rc[sis(pa)]+=bn;rc[pa]-=bn;if(rc[pa]<=0){rc[pa]=0;mkOrph(x);}x=nb[pa];}
+    flow+=bn;
+    // adoption
+    while(orph.length){const o=orph.pop(),ob=o*8,sk=sink[o];let amin=-1,dmin=1e9;
+      for(let k=0;k<8;k++){const a0=ob+k,j=nb[a0];if(j<0)continue;
+        if(sk?rc[a0]<=0:rc[sis(a0)]<=0)continue;if(sink[j]!==sk||par[j]===NONE)continue;
+        let d=0,x=j,ok=true;for(;;){if(ts[x]===TIME){d+=dist[x];break;}const pa=par[x];d++;if(pa===TERM){ts[x]=TIME;dist[x]=1;break;}if(pa===ORPH||pa===NONE){ok=false;break;}x=nb[pa];}
+        if(!ok)continue;if(d<dmin){amin=a0;dmin=d;}
+        for(let y=j;ts[y]!==TIME;y=nb[par[y]]){ts[y]=TIME;dist[y]=d--;}}
+      if(amin>=0){par[o]=amin;ts[o]=TIME;dist[o]=dmin+1;continue;}
+      for(let k=0;k<8;k++){const a0=ob+k,j=nb[a0];if(j<0)continue;if(sink[j]!==sk)continue;const pa=par[j];if(pa===NONE)continue;
+        if(sk?rc[a0]>0:rc[sis(a0)]>0)act(j);if(pa!==TERM&&pa!==ORPH&&nb[pa]===o)mkOrph(j);}
+      par[o]=NONE;}
+  }
+  const out=new Uint8Array(N);for(let i=0;i<N;i++)out[i]=par[i]!==NONE&&!sink[i]?1:0;out.flow=flow;return out;}
+const GC_NB={};
+function gcNb(w,h){const k=w+'x'+h;if(GC_NB[k])return GC_NB[k];const N=w*h,nb=new Int32Array(N*8).fill(-1);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;for(let q=0;q<8;q++){const X=x+OBJ_DX[q],Y=y+OBJ_DY[q];if(X>=0&&Y>=0&&X<w&&Y<h)nb[i*8+q]=Y*w+X;}}
+  return GC_NB[k]=nb;}
+/* graph-cut split (GrabCut-style, colour histograms instead of mixtures): each pixel pays for the side its colour looks least
+   like, each neighbouring pair pays for being split apart unless there's an edge between them; the cheapest split is found
+   exactly (max-flow), then the colour models are re-learnt from it and it's cut again.
+   seed: 1 object, 2 background, 4 background not counted in the colours, 5 / 6 object / background paint that's only a strong
+   hint (brush paint across an edge from where it was put down: it may have spilled over); prior (optional, 0..1): where the object is expected */
+function objCut(D,w,h,seed,o={}){const N=w*h,S2=Uint8Array.from(seed),bin=new Uint16Array(N);for(let i=0,j=0;i<N;i++,j+=4)bin[i]=objBin(D,j);
+  let hf=new Float32Array(OBJ_NB),hb=new Float32Array(OBJ_NB),nf=0,nb=0;
+  for(let i=0;i<N;i++){const s=S2[i];if(s===1){hf[bin[i]]++;nf++;}else if(s===2){hb[bin[i]]++;nb++;}}
+  // (hint paint doesn't teach the colours: spilled paint would teach the object the background's colours)
+  const out=new Uint8Array(N);if(!nf)return out;
+  objHBlur(hf);
+  if(o.border){const smp=[];for(let i=0;i<N;i+=3)if(S2[i]===1)smp.push(hf[bin[i]]);smp.sort((a,b)=>a-b);const med=smp[smp.length>>1]||0,near=objDist(S2.map(v=>v===1||v===5?1:0),w,h,0);
+    const edge=[];for(let x=0;x<w;x++)edge.push(x,(h-1)*w+x);for(let y=1;y<h-1;y++)edge.push(y*w,y*w+w-1);
+    for(const i of edge)if(!S2[i]&&hf[bin[i]]<.04*med&&near[i]>12){S2[i]=2;hb[bin[i]]++;nb++;}}
+  objHBlur(hb);
+  // contrast: β from the frame's mean squared neighbour difference
+  let ss=0,cnt=0;for(let i=0;i<N-1;i+=3)if((i+1)%w){const a=i*4,b=a+4,dr=D[a]-D[b],dg=D[a+1]-D[b+1],db=D[a+2]-D[b+2];ss+=dr*dr+dg*dg+db*db;cnt++;}
+  const beta=1/(2*Math.max(1,ss/cnt)),lam=o.lam??30,nbr=gcNb(w,h),W8=new Float64Array(N*8);
+  for(let i=0;i<N;i++){const a=i*4;for(let q=0;q<8;q++){const j=nbr[i*8+q];if(j<0)continue;const b=j*4,dr=D[a]-D[b],dg=D[a+1]-D[b+1],db=D[a+2]-D[b+2];W8[i*8+q]=lam*Math.exp(-beta*(dr*dr+dg*dg+db*db))/OBJ_DL[q];}}
+  const HARD=1e9;let M=null;
+  for(let it=0;it<(o.iters??2);it++){
+    if(it){// re-learn the colours from the last split (the paint still counts extra)
+      hf=new Float32Array(OBJ_NB);nf=0;hb=new Float32Array(OBJ_NB);nb=0;
+      for(let i=0;i<N;i++){if(M[i]){hf[bin[i]]+=S2[i]===1?3:1;nf++;}else if(S2[i]!==4){hb[bin[i]]+=S2[i]===2?3:1;nb++;}}
+      objHBlur(hf);objHBlur(hb);}
+    const sf=1/Math.max(1,nf),sb=1/Math.max(1,nb),tr=new Float64Array(N);
+    for(let i=0;i<N;i++){const s=S2[i];if(s===1){tr[i]=HARD;continue;}if(s===2||s===4){tr[i]=-HARD;continue;}
+      const f=hf[bin[i]]*sf+1e-6,b=nb?hb[bin[i]]*sb+1e-6:1e-6*OBJ_NB;let P=f/(f+b);P=Math.min(.995,Math.max(.005,P));
+      let dF=-Math.log(P),dB=-Math.log(1-P);if(o.prior){const pr=Math.min(.98,Math.max(.02,o.prior[i])),mu=o.mu??1.5;dF+=-mu*Math.log(pr);dB+=-mu*Math.log(1-pr);}
+      tr[i]=dB-dF+(s===5?4:s===6?-4:0);}
+    M=maxflowGrid(N,nbr,W8.slice(),tr);}
+  // only the pieces holding some object paint stay; small holes are filled
+  {const {lab:cl,out:cs}=objComps(M,w,h),keep=new Uint8Array(cs.length);for(let i=0;i<N;i++)if((S2[i]===1||S2[i]===5)&&cl[i]>=0)keep[cl[i]]=1;for(let i=0;i<N;i++)if(cl[i]>=0&&!keep[cl[i]])M[i]=0;}
+  {let area=0;for(let i=0;i<N;i++)area+=M[i];const inv=new Uint8Array(N);for(let i=0;i<N;i++)inv[i]=M[i]?0:1;const {out:hs}=objComps(inv,w,h),lim=area*(o.hole??.02);
+    for(const hc of hs){if(hc.x0===0||hc.y0===0||hc.x1===w-1||hc.y1===h-1||hc.px.length>lim)continue;if(hc.px.some(p=>S2[p]===2||S2[p]===6))continue;for(const p of hc.px)M[p]=1;}}
+  const R=new Uint8Array(N);R.set(M);return R;}
+/* ---------- soft edges at full size ----------
+   The selection is worked out on a 640 px frame (fast); the stored cut-out is made at the picture's own size (up to 1280 px
+   for a video, 1920 for a still): the small mask is scaled up, and in a narrow band along its outline each pixel gets a real
+   alpha — how far its colour lies between the object's colour and the background's colour just next to it (local averages
+   from the sure parts either side). Hair-thin edges, soft focus and motion blur blend instead of stair-stepping. */
+const objHR=(iw,ih,still)=>{const k=Math.min(1,(still?1920:1280)/Math.max(iw,ih));return {W:Math.max(8,Math.round(iw*k)),H:Math.max(8,Math.round(ih*k))};};
+const OBJ_HCV=document.createElement('canvas'),OBJ_LCV=document.createElement('canvas');
+/* the frame at full (W×H) and selection (w×h) size, from one draw of the element */
+function objGrab2(el,W,H,w,h){if(OBJ_HCV.width!==W||OBJ_HCV.height!==H){OBJ_HCV.width=W;OBJ_HCV.height=H;}const g=OBJ_HCV.getContext('2d',{willReadFrequently:true});
+  g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.clearRect(0,0,W,H);g.drawImage(el,0,0,W,H);const I=g.getImageData(0,0,W,H).data;
+  if(OBJ_LCV.width!==w||OBJ_LCV.height!==h){OBJ_LCV.width=w;OBJ_LCV.height=h;}const l=OBJ_LCV.getContext('2d',{willReadFrequently:true});
+  l.imageSmoothingEnabled=true;l.imageSmoothingQuality='high';l.clearRect(0,0,w,h);l.drawImage(OBJ_HCV,0,0,w,h);return {I,D:l.getImageData(0,0,w,h).data};}
+function objMatte(I,W,H,M,w,h){const N=W*H,A=new Uint8Array(N),B0=new Uint8Array(N),sx=w/W,sy=h/H;
+  // scale the mask up (bilinear), its half-way line is the outline
+  const up=new Float32Array(N);let any=false;
+  for(let y=0;y<H;y++){const fy=Math.min(h-1,Math.max(0,(y+.5)*sy-.5)),y0=Math.floor(fy),y1=Math.min(h-1,y0+1),ty=fy-y0;
+    for(let x=0;x<W;x++){const fx=Math.min(w-1,Math.max(0,(x+.5)*sx-.5)),x0=Math.floor(fx),x1=Math.min(w-1,x0+1),tx=fx-x0;
+      const v=(M[y0*w+x0]*(1-tx)+M[y0*w+x1]*tx)*(1-ty)+(M[y1*w+x0]*(1-tx)+M[y1*w+x1]*tx)*ty,i=y*W+x;up[i]=v;if(v>=.5){B0[i]=1;any=true;}}}
+  if(!any)return A;
+  const rb=Math.max(2,Math.round(1.6*W/w)),din=objDist(B0,W,H,1),dout=objDist(B0,W,H,0),R=2*rb+3;
+  // the band's box (plus the averaging reach), so the sums only cover what's needed
+  let x0=W,y0=H,x1=-1,y1=-1;
+  for(let i=0;i<N;i++){if(B0[i]){if(din[i]>rb){A[i]=255;continue;}}else if(dout[i]>rb)continue;const x=i%W,y=(i-x)/W;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;}
+  if(x1<0)return A;
+  const bx0=Math.max(0,x0-R),by0=Math.max(0,y0-R),bx1=Math.min(W-1,x1+R),by1=Math.min(H-1,y1+R),bw=bx1-bx0+1,bh=by1-by0+1,S1=(bw+1)*(bh+1);
+  // summed-area tables of colour and count over the sure object (f) and sure background (b)
+  const fR=new Float64Array(S1),fG=new Float64Array(S1),fB=new Float64Array(S1),fN=new Float64Array(S1),gR=new Float64Array(S1),gG=new Float64Array(S1),gB=new Float64Array(S1),gN=new Float64Array(S1);
+  for(let y=0;y<bh;y++){let a=0,b=0,c=0,n=0,d=0,e=0,f=0,m=0;const Y=y+by0;
+    for(let x=0;x<bw;x++){const i=Y*W+x+bx0,j=i*4;if(B0[i]&&din[i]>rb){a+=I[j];b+=I[j+1];c+=I[j+2];n++;}else if(!B0[i]&&dout[i]>rb){d+=I[j];e+=I[j+1];f+=I[j+2];m++;}
+      const k=(y+1)*(bw+1)+x+1,u=k-(bw+1);fR[k]=fR[u]+a;fG[k]=fG[u]+b;fB[k]=fB[u]+c;fN[k]=fN[u]+n;gR[k]=gR[u]+d;gG[k]=gG[u]+e;gB[k]=gB[u]+f;gN[k]=gN[u]+m;}}
+  const box=(T,xa,ya,xb,yb)=>T[(yb+1)*(bw+1)+xb+1]-T[ya*(bw+1)+xb+1]-T[(yb+1)*(bw+1)+xa]+T[ya*(bw+1)+xa];
+  const K2=3*28*28,tmp=new Float32Array(N).fill(-1);
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=y*W+x;if(B0[i]?din[i]>rb:dout[i]>rb)continue;
+    const xa=Math.max(0,x-R-bx0),xb=Math.min(bw-1,x+R-bx0),ya=Math.max(0,y-R-by0),yb=Math.min(bh-1,y+R-by0),nf=box(fN,xa,ya,xb,yb),ng=box(gN,xa,ya,xb,yb);let a=up[i];
+    if(nf>0&&ng>0){const Fr=box(fR,xa,ya,xb,yb)/nf,Fg=box(fG,xa,ya,xb,yb)/nf,Fb=box(fB,xa,ya,xb,yb)/nf,Gr=box(gR,xa,ya,xb,yb)/ng,Gg=box(gG,xa,ya,xb,yb)/ng,Gb=box(gB,xa,ya,xb,yb)/ng;
+      const j=i*4,dr=Fr-Gr,dg=Fg-Gg,db=Fb-Gb,L=dr*dr+dg*dg+db*db,est=Math.min(1,Math.max(0,((I[j]-Gr)*dr+(I[j+1]-Gg)*dg+(I[j+2]-Gb)*db)/(L+1e-6))),cf=L/(L+K2);
+      // where the two sides' colours are close the estimate means little: lean on the scaled-up outline instead; and never far from it
+      a=cf*est+(1-cf)*up[i];const dd=B0[i]?din[i]:-dout[i];a=Math.min(a,Math.min(1,.5+(dd+1)/(2*rb)+.25));a=Math.max(a,Math.max(0,.5+(dd-1)/(2*rb)-.25));}
+    tmp[i]=a;}
+  // a light 3×3 smoothing along the band (camera noise makes single pixels flicker)
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=y*W+x;if(tmp[i]<0)continue;let s=0,n=0;
+    for(let dy=-1;dy<=1;dy++){const Y=y+dy;if(Y<0||Y>=H)continue;for(let dx=-1;dx<=1;dx++){const X=x+dx;if(X<0||X>=W)continue;const k=Y*W+X;s+=tmp[k]>=0?tmp[k]:A[k]/255;n++;}}
+    A[i]=Math.round(Math.min(1,Math.max(0,s/n))*255);}
+  return A;}
+/* soft masks are stored as runs: varint(len<<2|kind) — kind 0: zeros, 1: 255s, 2: len literal bytes follow */
+function alphaEnc(a){const out=[];const put=n=>{while(n>=128){out.push(n&127|128);n=Math.floor(n/128);}out.push(n);};let i=0;const N=a.length;
+  while(i<N){const v=a[i];if(v===0||v===255){let j=i;while(j<N&&a[j]===v)j++;put((j-i)*4+(v?1:0));i=j;}
+    else{let j=i;while(j<N&&a[j]!==0&&a[j]!==255)j++;put((j-i)*4+2);for(let k=i;k<j;k++)out.push(a[k]);i=j;}}
+  return Uint8Array.from(out);}
+function alphaDec(r,N){const a=new Uint8Array(N);let p=0,i=0;while(i<r.length&&p<N){let n=0,k=1,b;do{b=r[i++];n+=(b&127)*k;k*=128;}while(b&128);const kind=n%4,len=Math.floor(n/4);
+    if(kind===1)a.fill(255,p,Math.min(N,p+len));else if(kind===2){a.set(r.subarray(i,i+len),p);i+=len;}p+=len;}return a;}
+/* a frame of a matte as alpha 0…255 (old mattes were plain on/off masks) */
+function mtDecode(m,i){const r=m.frames[i];if(!r)return null;if(m.v>=2)return alphaDec(r,m.w*m.h);const a=rleDec(r,m.w*m.h);for(let k=0;k<a.length;k++)a[k]*=255;return a;}
+// grow (r > 0) / shrink (r < 0) a soft mask by r px: the largest / smallest value around each pixel (square reach, two passes)
+function alphaMorph(a,w,h,r){const R=Math.abs(r),mx=r>0,T=new Uint8Array(a.length),O=new Uint8Array(a.length);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let v=mx?0:255;for(let d=-R;d<=R;d++){const X=x+d;if(X<0||X>=w)continue;const u=a[y*w+X];v=mx?Math.max(v,u):Math.min(v,u);}T[y*w+x]=v;}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let v=mx?0:255;for(let d=-R;d<=R;d++){const Y=y+d;if(Y<0||Y>=h)continue;const u=T[Y*w+x];v=mx?Math.max(v,u):Math.min(v,u);}O[y*w+x]=v;}
+  return O;}
+/* ---------- the selection mode on the preview ---------- */
+const OBJ={on:false,c:null,refine:false,w:0,h:0,D:null,seed:null,mask:null,prior:null,undo:[],brush:'fg',size:14,hover:null,paint:null,busy:null,stop:false,t:0,ov:null,fb:null,m:null};
+function objFrameEl(c){if(c.type==='image'){const s=SOURCES[c.src];return s&&s.el;}const m=getMedia(c);return m&&m.el;}
+// wait for the clip's picture at the playhead to be decoded (a video may still be seeking)
+async function objReady(c){const end=performance.now()+4000;
+  for(;;){if(c.type==='image'){const s=SOURCES[c.src];if(s&&s.el&&s.w)return s.el;}
+    else{const m=getMedia(c),el=m&&m.el,want=srcTime(c,P.t-c.start)+SEEK_PAD;if(el&&el.readyState>=2&&!el.seeking&&el.videoWidth&&Math.abs(el.currentTime-want)<.02)return el;}
+    if(performance.now()>end)return null;dirty=true;await new Promise(r=>setTimeout(r,40));}}
+async function startObjSelect(c,refine){if(!isPic(c)){toast('Pick a video or image clip');return;}if(P.playing)pause();closeCtx();if(DRAW.on)endShapeDraw(false);
+  if(!shownAt(c,P.t)||!(P.t<c.start+c.dur))seek(c.start);select({k:'clip',id:c.id});OV.crop=OV.edit=null;
+  Object.assign(OBJ,{on:true,c,refine:!!refine,brush:'fg',seed:null,mask:null,prior:null,undo:[],hover:null,paint:null,busy:null,stop:false,ov:null,D:null});objHintUpd();
+  if(!await objLoadFrame()){objEnd();toast('Couldn’t read this frame — try again in a moment');return;}dirty=true;}
+/* (re)read the frame under the playhead: a new frame keeps the paint, and works the selection out again on it */
+async function objLoadFrame(){const c=OBJ.c,el=await objReady(c);if(!el||!OBJ.on||OBJ.c!==c)return false;const s0=SOURCES[c.src];
+  const iw=c.type==='image'?s0.w:el.videoWidth,ih=c.type==='image'?s0.h:el.videoHeight;let {w,h}=objDims(iw,ih),prior=null,m=null;
+  if(OBJ.refine&&c.matte){m=await loadMatte(c.matte);if(m){w=m.sw||m.w;h=m.sh||m.h;const a=mtDecode(m,mtIdx(m,c,P.t-c.start));prior=new Uint8Array(w*h);
+      if(a)for(let y=0;y<h;y++)for(let x=0;x<w;x++)prior[y*w+x]=a[Math.min(m.h-1,Math.floor((y+.5)*m.h/h))*m.w+Math.min(m.w-1,Math.floor((x+.5)*m.w/w))]>127?1:0;}}
+  const lt=P.t-c.start;OBJ.t=P.t;OBJ.fb=stretchBox(c,lt,fitBox(iw,ih));OBJ.m=m;
+  if(OBJ.w!==w||OBJ.h!==h||!OBJ.seed){OBJ.seed=new Uint8Array(w*h);OBJ.undo=[];}OBJ.w=w;OBJ.h=h;
+  OBJ.D=objGrab(el,w,h);OBJ.prior=prior;objCompute();return true;}
+function objCompute(){const {w,h,seed}=OBJ,N=w*h;let sd=seed,any=false;for(let i=0;i<N;i++)if(seed[i]===1||seed[i]===5){any=true;break;}
+  if(OBJ.prior){// refining: the cut-out holds where you haven't painted — except near your paint, and a few px round its edge
+    let paint=false;for(let i=0;i<N;i++)if(seed[i]){paint=true;break;}
+    if(!paint){OBJ.mask=OBJ.prior.slice();objOvl();return;}
+    const near=objDist(seed,w,h,0),pin=objDist(OBJ.prior,w,h,1),pout=objDist(OBJ.prior,w,h,0),free=OBJ.size*3*objPxK();sd=new Uint8Array(N);
+    for(let i=0;i<N;i++){if(seed[i])sd[i]=seed[i];else if(near[i]>free){if(OBJ.prior[i]&&pin[i]>3)sd[i]=1;else if(!OBJ.prior[i]&&pout[i]>3)sd[i]=2;}}
+    OBJ.mask=objCut(OBJ.D,w,h,sd,{});}
+  else OBJ.mask=any?objCut(OBJ.D,w,h,sd,{border:true}):new Uint8Array(N);
+  objOvl();}
+// matte px per screen (css) px
+function objPxK(){const c=OBJ.c,r=ovl.getBoundingClientRect(),T=transformAt(c,P.t-c.start),s=T.scale/100||1;return (S.w/r.width)/s/OBJ.fb.w*OBJ.w;}
+function objPt(pt){const c=OBJ.c,l=toLocal(c,pt),s=l.T.scale/100||1,fb=OBJ.fb;return {x:(l.x/s-(fb.ox||0)+fb.w/2)/fb.w*OBJ.w,y:(l.y/s-(fb.oy||0)+fb.h/2)/fb.h*OBJ.h};}
+/* the look of the selection: the rest of the frame dimmed, the object tinted with a bright edge, the paint in green / red */
+function objOvl(){const {w,h,mask,seed}=OBJ;if(!mask)return;let cv=OBJ.ov;if(!cv||cv.width!==w||cv.height!==h){cv=OBJ.ov=document.createElement('canvas');cv.width=w;cv.height=h;}
+  const g=cv.getContext('2d'),im=g.createImageData(w,h),d=im.data;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x,j=i*4,m=mask[i],s=seed[i];
+    const e=m&&((x>0&&!mask[i-1])||(x<w-1&&!mask[i+1])||(y>0&&!mask[i-w])||(y<h-1&&!mask[i+w]));
+    if(s===1||s===5){d[j]=80;d[j+1]=230;d[j+2]=120;d[j+3]=150;}else if(s===2||s===6){d[j]=255;d[j+1]=80;d[j+2]=110;d[j+3]=150;}
+    else if(e){d[j]=79;d[j+1]=216;d[j+2]=255;d[j+3]=255;}else if(m){d[j]=79;d[j+1]=216;d[j+2]=255;d[j+3]=46;}else{d[j]=6;d[j+1]=7;d[j+2]=12;d[j+3]=150;}}
+  g.putImageData(im,0,0);dirty=true;}
+function drawObjOverlay(g,U){const c=OBJ.c;if(!c||!clipById(c.id)||P.playing){objEnd();return;}
+  if(!OBJ.busy&&Math.abs(P.t-OBJ.t)>1e-6){if(!shownAt(c,P.t)){objEnd();return;}OBJ.t=P.t;clearTimeout(OBJ._rt);OBJ._rt=setTimeout(()=>{if(OBJ.on)objLoadFrame();},120);}
+  const T=transformAt(c,P.t-c.start),s=T.scale/100,fb=OBJ.fb,el=objFrameEl(c);if(!fb)return;
+  g.save();g.translate(S.w/2+T.x,S.h/2+T.y);g.rotate(T.rotation*Math.PI/180);g.scale(s,s);const x=(fb.ox||0)-fb.w/2,y=(fb.oy||0)-fb.h/2;
+  // the whole picture, over whatever covers it, so you can see what you paint
+  try{const fr=c.type==='video'?videoFrame(el):el;if(fr)g.drawImage(fr,x,y,fb.w,fb.h);}catch(e){}
+  if(OBJ.ov){g.imageSmoothingEnabled=true;g.drawImage(OBJ.ov,x,y,fb.w,fb.h);}
+  g.lineWidth=1.5*U/s;g.strokeStyle='rgba(255,255,255,.5)';g.setLineDash([5*U/s,4*U/s]);g.strokeRect(x,y,fb.w,fb.h);g.setLineDash([]);g.restore();
+  if(OBJ.hover&&!OBJ.busy){const bg=OBJ.paintAs?OBJ.paintAs===2:OBJ.brush==='bg';g.beginPath();g.arc(OBJ.hover.x,OBJ.hover.y,OBJ.size*U,0,Math.PI*2);g.lineWidth=1.5*U;
+    g.strokeStyle=bg?'#ff5c78':'#50e678';g.shadowColor='rgba(0,0,0,.7)';g.shadowBlur=3;g.stroke();g.shadowBlur=0;}}
+/* the brush paints everything under its circle. Around the middle of each dab — where you're aiming — what it reaches without
+   crossing a strong colour edge is held for certain; the rest of the circle is a strong hint only (5 / 6), so paint that slipped
+   over the object's outline can still go to the side its colour belongs to */
+function objPaintAt(a,b,v){const {w,h,seed,D}=OBJ,N=w*h,r=Math.max(1,OBJ.size*objPxK()),n=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/(r*.4)));
+  if(!OBJ._st||OBJ._st.length!==N){OBJ._st=new Int32Array(N);OBJ._sn=0;OBJ._q=new Int32Array(N);}
+  const st=OBJ._st,q=OBJ._q,T=.11*765,soft=v+4,r2=r*r,c2=(r*.6)**2;
+  for(let k=0;k<=n;k++){const cx=a.x+(b.x-a.x)*k/n,cy=a.y+(b.y-a.y)*k/n,x0=Math.round(cx),y0=Math.round(cy);
+    const xa=Math.max(0,Math.floor(cx-r)),xb=Math.min(w-1,Math.ceil(cx+r)),ya=Math.max(0,Math.floor(cy-r)),yb=Math.min(h-1,Math.ceil(cy+r));
+    for(let y=ya;y<=yb;y++)for(let x=xa;x<=xb;x++)if((x-cx)**2+(y-cy)**2<=r2){const i=y*w+x;if(seed[i]!==v)seed[i]=soft;}
+    if(x0<0||y0<0||x0>=w||y0>=h)continue;const id=++OBJ._sn;let qh=0,qt=0;q[qt++]=y0*w+x0;st[y0*w+x0]=id;
+    while(qh<qt){const p=q[qh++],x=p%w,y=(p-x)/w,p4=p*4;seed[p]=v;
+      for(let d=0;d<4;d++){const X=x+(d===0?1:d===1?-1:0),Y=y+(d===2?1:d===3?-1:0);if(X<0||Y<0||X>=w||Y>=h)continue;const j=Y*w+X;if(st[j]===id)continue;
+        if((X-cx)**2+(Y-cy)**2>c2)continue;const j4=j*4;if(Math.abs(D[p4]-D[j4])+Math.abs(D[p4+1]-D[j4+1])+Math.abs(D[p4+2]-D[j4+2])>T)continue;st[j]=id;q[qt++]=j;}}}}
+function objDown(e){if(e.button!==0||OBJ.busy||!OBJ.seed)return;const pt=ptProj(e),q=objPt(pt),v=(OBJ.brush==='bg')!==e.altKey?2:1;
+  OBJ.undo.push(OBJ.seed.slice());if(OBJ.undo.length>40)OBJ.undo.shift();OBJ.paint={last:q,v};OBJ.paintAs=v;objPaintAt(q,q,v);objOvl();ovl.setPointerCapture(e.pointerId);}
+function objMove(e){const pt=ptProj(e);OBJ.hover=pt;if(!OBJ.paint)OBJ.paintAs=e.altKey?(OBJ.brush==='bg'?1:2):0;ovl.style.cursor='none';
+  if(OBJ.paint){const q=objPt(pt);objPaintAt(OBJ.paint.last,q,OBJ.paint.v);OBJ.paint.last=q;objOvl();}dirty=true;}
+function objUp(){if(!OBJ.paint)return;OBJ.paint=null;OBJ.paintAs=0;objCompute();objHintUpd();}
+function objUndo(){if(!OBJ.undo.length)return;OBJ.seed=OBJ.undo.pop();objCompute();objHintUpd();}
+function objClear(){if(!OBJ.seed)return;OBJ.undo.push(OBJ.seed.slice());OBJ.seed=new Uint8Array(OBJ.w*OBJ.h);objCompute();objHintUpd();}
+function objEnd(){if(!OBJ.on)return;OBJ.stop=true;Object.assign(OBJ,{on:false,c:null,D:null,seed:null,mask:null,prior:null,undo:[],ov:null,hover:null,paint:null,busy:null});
+  clearTimeout(OBJ._rt);ovl.style.cursor='default';objHintUpd();dirty=true;}
+function objHintUpd(){const el=$('#objHint');el.classList.toggle('on',OBJ.on);el.innerHTML='';if(!OBJ.on)return;
+  if(OBJ.busy){const b=OBJ.busy,pc=b.total?Math.round(b.done/b.total*100):0;
+    el.innerHTML=`${icon('target',15)}<span>Following the object… ${pc}%</span><span class="oh-bar"><i style="width:${pc}%"></i></span>`;
+    el.append(mini('x','Stop',()=>{OBJ.stop=true;}));return;}
+  const vid=OBJ.c&&OBJ.c.type==='video',has=OBJ.mask&&OBJ.mask.some(v=>v);
+  const size=h('input',{type:'range',min:4,max:120,step:1,title:'Brush size ([ and ])'});infRange(size,[1,Infinity]).fit(OBJ.size);size.value=OBJ.size;size.oninput=()=>{OBJ.size=+size.value;dirty=true;};
+  el.innerHTML=`${icon('target',15)}<span>${OBJ.refine?'Paint to fix the object':'Paint over the object'}</span>`;
+  const tool=(ic,label,k)=>{const b=mini(ic,label,()=>{OBJ.brush=k;objHintUpd();},OBJ.brush===k?'on':'');b.classList.add('oh-tool');return b;};
+  el.append(tool('plus','Object','fg'),tool('minus','Background','bg'),size,mini('undo','Undo',objUndo),mini('reset','Clear',objClear),mini('x','Cancel',objEnd));
+  if(OBJ.refine&&vid){const a=mini('check','This frame',()=>objFinish('frame')),b=mini('check','Fix & follow on',()=>objFinish('fwd'),'on');a.disabled=b.disabled=!has;el.append(a,b);}
+  else{const b=mini('check',OBJ.refine?'Apply':'Separate',()=>objFinish(OBJ.refine?'frame':'sep'),'on');b.disabled=!has;el.append(b);}}
+/* follow the object from source frame i0 (mask M0 on frame D0) forwards to the clip's end (and back to its start) */
+async function objFollow(c,m,i0,D0,M0,back){const s0=SOURCES[c.src],F=m.fps,w=m.sw,h=m.sh,v=document.createElement('video');v.muted=true;v.preload='auto';v.playsInline=true;v.src=s0.url;
+  if(v.readyState<2&&!await once(v,'loadeddata',8000))throw new Error('load');
+  const a=srcTime(c,0),b=srcTime(c,c.dur),lo=Math.min(a,b),hi=Math.max(a,b),iLo=Math.max(0,Math.floor(lo*F+1e-3)),iHi=Math.max(iLo,Math.ceil(hi*F-1e-3)-1);
+  const runs=[[1,iHi]];if(back)runs.push([-1,iLo]);OBJ.busy={done:0,total:Math.max(0,iHi-i0)+(back?Math.max(0,i0-iLo):0)};objHintUpd();
+  try{for(const [dir,end] of runs){let st={D:D0,M:M0,vel:[]},lost=false;
+      for(let i=i0+dir;dir>0?i<=end:i>=end;i+=dir){if(OBJ.stop)throw new Error('stop');
+        if(lost){delete m.frames[i];OBJ.busy.done++;continue;}
+        v.currentTime=Math.min(i/F+SEEK_PAD,(v.duration||Infinity)-SEEK_PAD);await once(v,'seeked',4000);
+        const fr=objGrab2(v,m.w,m.h,w,h);st=objTrack(st,fr.D,w,h);let any=false;for(let k=0;k<st.M.length;k++)if(st.M[k]){any=true;break;}
+        m.frames[i]=alphaEnc(any?objMatte(fr.I,m.w,m.h,st.M,w,h):new Uint8Array(m.w*m.h));if(!any)lost=true;OBJ.busy.done++;if(OBJ.busy.done%3===0)objHintUpd();}}}
+  finally{v.removeAttribute('src');v.load();}}
+async function objFinish(mode){const c=OBJ.c;if(!c||!OBJ.mask||!OBJ.mask.some(v=>v)){toast('Paint over the object first');return;}
+  const old=OBJ.refine&&c.matte?MATTES[c.matte]:null,F=c.type==='video'?(old?old.fps:S.fps):0,el=objFrameEl(c),s0=SOURCES[c.src];
+  const hr=old?{W:old.w,H:old.h}:objHR(c.type==='image'?s0.w:el.videoWidth,c.type==='image'?s0.h:el.videoHeight,c.type==='image');
+  const m={id:uid('mt'),w:hr.W,h:hr.H,sw:OBJ.w,sh:OBJ.h,v:2,fps:F,frames:{}};
+  // an older on/off cut-out being refined: its frames are carried over in the soft format
+  if(old)for(const k in old.frames)m.frames[k]=old.v>=2?old.frames[k]:alphaEnc(mtDecode(old,k));
+  const i0=F?Math.floor(srcTime(c,P.t-c.start)*F+1e-3):0,fr=objGrab2(c.type==='video'?videoFrame(el)||el:el,m.w,m.h,OBJ.w,OBJ.h);
+  m.frames[i0]=alphaEnc(objMatte(fr.I,m.w,m.h,OBJ.mask,OBJ.w,OBJ.h));m.thumb=objThumbOf(OBJ.D,OBJ.mask,OBJ.w,OBJ.h);
+  if(F&&mode!=='frame'){if(mode==='fwd')for(const k in m.frames)if(+k>i0)delete m.frames[k];
+    OBJ.stop=false;try{await objFollow(c,m,i0,OBJ.D,OBJ.mask,mode==='sep');}
+    catch(err){const stopped=err&&err.message==='stop';if(OBJ.on){OBJ.busy=null;objHintUpd();}toast(stopped?'Stopped — nothing was changed':'Couldn’t follow the object through the video');return;}}
+  if(!OBJ.on)return;
+  saveMatte(m);checkpoint();let out=c;
+  if(OBJ.refine){c.matte=m.id;}
+  else out=objLayerFrom(c,m.id);
+  const mid=out._mid;delete out._mid;objEnd();select({k:'clip',id:out.id});refreshAll();
+  toast(OBJ.refine?'Object updated':`Object separated — add text on “${mid}” to put it behind`);}
+/* the object layer: a copy of the clip (same look, keyframes, effects), cut to the object, on a new track straight above the
+   clip — two tracks up, the one between for text (see below for which tracks get used or made) */
+function objLayerFrom(c,id){const b=JSON.parse(JSON.stringify(c));b.id=uid('c');b.matte=id;b.seedKey=c.seedKey||c.id;b.name=c.name+' · object';
+  (b.fx||[]).forEach(e=>{e.seed=e.seed||e.id;e.id=uid('f');});regrp(b.fx||[]);delete b.merge;delete b.link;if(b.tIn&&isXf(b.tIn))b.tIn=null;
+  b.noAud=true;b.mSoft=0;b.mGrow=0;
+  /* the object goes two tracks up, with the track between for text. Tracks already there are used: two up, if it's free while
+     the clip plays; else a new track straight above the one above (whatever's on that one stays put, now behind the object).
+     New tracks are named like any new video track (the next numbers up). */
+  const ti=Math.max(0,S.tracks.findIndex(t=>t.id===c.track)),isV=t=>t&&trackKind(t)==='video',free=t=>!S.clips.some(o=>o.track===t.id&&o.start<c.start+c.dur-1e-4&&o.start+o.dur>c.start+1e-4);
+  let num=Math.max(S.tracks.filter(isV).length,...S.tracks.map(t=>+(/^Video (\d+)$/.exec(t.name)||[])[1]||0));const nt=()=>({id:uid('t'),name:'Video '+(++num),hidden:false,muted:false});
+  const up1=isV(S.tracks[ti-1])?S.tracks[ti-1]:null,up2=up1&&isV(S.tracks[ti-2])?S.tracks[ti-2]:null;let top,mid;
+  if(up2&&free(up2)){top=up2;mid=up1;}
+  else if(up1){mid=up1;top=nt();S.tracks.splice(ti-1,0,top);}
+  else{mid=nt();top=nt();S.tracks.splice(ti,0,top,mid);}
+  b.track=top.id;b._mid=mid.name;S.clips.push(b);return b;}
 /* clipboard: deep copies of the selected clips (effects, keyframes, transitions included), relative timing and tracks kept */
 let CLIPBOARD=null;
 /* effects / transitions whose clip is also selected travel with that clip, not on their own */
@@ -3472,7 +4053,7 @@ function doCopy(){const items=selItems();if(!items.length){toast('Select somethi
   for(const i of items){if(cids.has(i.id))continue;const c=clipById(i.id);
     if(i.k==='fx'){const e=c.fx.find(f=>f.id===i.fx);if(e)fx.push(JSON.parse(JSON.stringify(e)));}
     else if(i.k==='trans'){const t=c[i.side==='out'?'tOut':'tIn'];if(t&&!isXf(t))trans.push({side:i.side,t:JSON.parse(JSON.stringify(t))});}}
-  CLIPBOARD={base:cs.length?Math.min(...cs.map(c=>c.start)):0,clips:JSON.parse(JSON.stringify(cs)),fx,trans};toast('Copied '+selDesc(cs.length,fx.length,trans.length));return true;}
+  CLIPBOARD={base:cs.length?Math.min(...cs.map(c=>c.start)):0,clips:JSON.parse(JSON.stringify(cs)),fx,trans};markSysClip();toast('Copied '+selDesc(cs.length,fx.length,trans.length));return true;}
 function doCut(){const items=selItems();if(!items.length){toast('Select something to cut');return;}doCopy();checkpoint();deleteItems(items);SEL=null;refreshAll();
   toast('Cut '+selDesc(CLIPBOARD.clips.length,CLIPBOARD.fx.length,CLIPBOARD.trans.length));}
 /* paste at time (default: playhead). Each clip goes back on its own track (or onto `track` for a right-click paste, keeping the
@@ -3482,7 +4063,45 @@ function pasteTargets(){const items=selItems();let ids=items.filter(i=>i.k==='cl
   let cs=[...new Set(ids)].map(clipById).filter(c=>c&&c.type!=='audio');if(cs.length)return cs;
   const order=S.tracks.map(t=>t.id),hid=new Set(S.tracks.filter(t=>t.hidden).map(t=>t.id));
   return S.clips.filter(c=>c.type!=='audio'&&!hid.has(c.track)&&P.t>=c.start&&P.t<c.start+c.dur).sort((a,b)=>order.indexOf(a.track)-order.indexOf(b.track)).slice(0,1);}
-function doPaste(time,track){const CB=CLIPBOARD;if(!CB){toast('Nothing to paste');return;}
+/* the system clipboard: copying clips here also puts a marker on it (replacing whatever was there, so an image copied earlier in
+   another app can't win over these clips); an image copied later (Chrome's Copy image, a screenshot…) replaces the marker, and
+   pasting then adds that image at the playhead instead */
+const CLIP_MARK='text/x-craftcut-clips';let MARK_NOW=false;
+function markSysClip(){MARK_NOW=true;try{document.execCommand('copy');}catch(err){}MARK_NOW=false;}
+document.addEventListener('copy',e=>{if(!MARK_NOW||!e.clipboardData)return;e.preventDefault();e.clipboardData.setData(CLIP_MARK,'1');e.clipboardData.setData('text/plain','');});
+const imgFilesOf=dt=>{const out=[];if(!dt)return out;for(const it of dt.items||[])if(it.kind==='file'&&/^image\//.test(it.type)){const f=it.getAsFile();if(f)out.push(f);}
+  if(!out.length)for(const f of dt.files||[])if(/^image\//.test(f.type))out.push(f);return out;};
+/* pasted images become image clips at the playhead (or where you right-clicked), on the top video track or a free one */
+function pasteImages(files,time,track){if(!files.length)return;const n=files.length,fs=files.map((f,i)=>new File([f],FRAME_COPY&&f.size===FRAME_COPY.size&&f.type==='image/png'?FRAME_COPY.name:(f.name&&!/^image\.\w+$/.test(f.name)?f.name:'Pasted image'+(n>1?' '+(i+1):'')+'.'+((f.type.split('/')[1]||'png').replace('jpeg','jpg').replace(/\+.*/,''))),{type:f.type}));
+  const tk=track&&S.tracks.find(t=>t.id===track&&trackKind(t)==='video');importFiles(fs,tk?tk.id:defaultTrack('image'),fq(time!=null?time:P.t));}
+let PASTE_WAIT=null;
+document.addEventListener('paste',e=>{const t=e.target;if(t&&t.closest&&t.closest('input,textarea,select,[contenteditable="true"]'))return;
+  if($('#picker').classList.contains('on')||document.querySelector('.modal.on'))return;
+  clearTimeout(PASTE_WAIT);PASTE_WAIT=null;e.preventDefault();const dt=e.clipboardData,imgs=imgFilesOf(dt);
+  if(imgs.length&&!(dt&&[...dt.types].includes(CLIP_MARK)))pasteImages(imgs);else doPaste();});
+/* right-click paste: asks the browser for the clipboard (an image there wins, as with ⌘V); falls back to copied clips */
+async function pasteAny(time,track){try{if(navigator.clipboard&&navigator.clipboard.read){const items=await navigator.clipboard.read(),fs=[];
+      for(const it of items){const ty=it.types.find(x=>/^image\//.test(x));if(ty)fs.push(new File([await it.getType(ty)],'image.'+ty.split('/')[1],{type:ty}));}
+      if(fs.length){pasteImages(fs,time,track);return;}}}catch(err){}
+  doPaste(time,track);}
+/* Copy current frame: the clip alone as it looks at the playhead (effects, crop, place in the frame — no transitions, nothing else),
+   at full project size with clear space around it, so pasting it back as an image lines up exactly. It goes on the system clipboard
+   as a PNG (so it pastes in other apps too); if the browser won't allow that, it is kept here and pastes in this editor. */
+let FRAME_COPY=null;
+function clipFrameCanvas(c,t){const W=S.w,H=S.h,cv=h('canvas',{width:W,height:H}),g=cv.getContext('2d'),lt=ltShown(c,t),cut=cuttersFor(c,t);
+  for(const pc of partClips(c)){if(pc.ghost)continue;if(!cut.length&&textFxLayer(pc,lt,cv,1))continue;
+    const B=scratch('LB',W,H).cv;renderClipLayer(pc,lt,B,1);if(cut.length)applyCut(B,cut,t,1);g.drawImage(B,0,0);}
+  dirty=true;return cv;}
+function copyFrame(c){if(c.type==='audio'||!(P.t>=c.start&&P.t<c.start+c.dur)){toast('Move the playhead onto the clip to copy its frame');return;}
+  const cv=clipFrameCanvas(c,P.t),name=(c.name||'Clip').replace(/\.[a-z0-9]{2,5}$/i,'')+' frame.png';
+  const blob=new Promise((ok,no)=>cv.toBlob(b=>b?ok(b):no(new Error('no image')),'image/png'));
+  const keep=b=>{FRAME_COPY={size:b.size,name};return new File([b],name,{type:'image/png'});};
+  const local=()=>blob.then(b=>{const f=keep(b);markSysClip();CLIPBOARD={base:0,clips:[],fx:[],trans:[],frame:f};toast('Copied the frame — paste it here with ⌘V');}).catch(()=>toast('Couldn’t copy the frame'));
+  try{if(!navigator.clipboard||!navigator.clipboard.write||typeof ClipboardItem==='undefined')throw 0;
+    navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(()=>blob.then(b=>{keep(b);toast('Copied the frame — paste it as an image with ⌘V');}),local);}
+  catch(err){local();}}
+function doPaste(time,track){const CB=CLIPBOARD;if(!CB){toast('Nothing to paste — copy clips here, or copy an image anywhere');return;}
+  if(CB.frame){pasteImages([CB.frame],time,track);return;}
   const targets=CB.fx.length||CB.trans.length?pasteTargets():[];
   if(!CB.clips.length&&!targets.length){toast('Select a clip, or put the playhead over one, to paste onto');return;}
   checkpoint();const items=[],gm={};let nf=0,nt=0;
@@ -3531,20 +4150,31 @@ function fmtNum(v,step){const d=step>=1?0:step>=.1?1:2;return (+v).toFixed(d);}
 function rangeSlider(label,o){
   const step=o.step||1,lab=h('label',{title:'Drag to move the whole range'},label),nLo=h('input',{type:'number',step,class:'num rs-n'}),nHi=h('input',{type:'number',step,class:'num rs-n'});
   const fill=h('div',{class:'rs-fill'}),tLo=h('div',{class:'rs-th'}),tHi=h('div',{class:'rs-th'}),track=h('div',{class:'rs'},fill,tLo,tHi);
-  const snap=v=>clamp(Math.round(v/step)*step,o.min,o.max),pct=v=>clamp((v-o.min)/(o.max-o.min),0,1)*100;
+  // no ends, like the other sliders: W is the part of the scale shown; holding a handle past an end slides it
+  const L=o.lim||infLim(o.min,o.max,o.unit),W={lo:o.min,hi:o.max},SP=o.max-o.min;
+  const snap=v=>fixN(clamp(Math.round(v/step)*step,L[0],L[1])),pct=v=>clamp((v-W.lo)/(W.hi-W.lo),0,1)*100;
+  const fitW=(a,b)=>{if(b>W.hi){W.hi=Math.ceil(b/step)*step;W.lo=Math.max(L[0],Math.min(a,W.hi-SP));}if(a<W.lo){W.lo=Math.floor(a/step)*step;W.hi=Math.min(L[1],Math.max(b,W.lo+SP));}};
   const kfg=o.kf?kfGroupMulti(o.kf.c,o.kf.props):null;
-  const rb=o.def==null?null:resetBtn(o.def,()=>o.get(),([a,b])=>{checkpoint();o.set(a,b);dirty=true;if(o.after)o.after();upd();syncInspector();},step,o.unit||'');
+  const rb=o.def==null?null:resetBtn(o.def,()=>o.get(),([a,b])=>{checkpoint();W.lo=o.min;W.hi=o.max;o.set(a,b);dirty=true;if(o.after)o.after();upd();syncInspector();},step,o.unit||'');
   const apply=(a,b)=>{touch();a=snap(a);b=snap(b);if(a>b)[a,b]=[b,a];o.set(a,b);dirty=true;if(o.after)o.after();};
-  const upd=()=>{const [a,b]=o.get();tLo.style.left=pct(a)+'%';tHi.style.left=pct(b)+'%';fill.style.left=pct(a)+'%';fill.style.width=(pct(b)-pct(a))+'%';
+  const upd=()=>{const [a,b]=o.get();fitW(a,b);tLo.style.left=pct(a)+'%';tHi.style.left=pct(b)+'%';fill.style.left=pct(a)+'%';fill.style.width=(pct(b)-pct(a))+'%';
     if(document.activeElement!==nLo)nLo.value=fmtNum(a,step);if(document.activeElement!==nHi)nHi.value=fmtNum(b,step);if(kfg)kfg.refresh();if(rb)rb.upd();};
-  track.addEventListener('pointerdown',ev=>{ev.preventDefault();const R=track.getBoundingClientRect(),val=cx=>o.min+clamp((cx-R.left)/R.width,0,1)*(o.max-o.min);
+  track.addEventListener('pointerdown',ev=>{ev.preventDefault();const R=track.getBoundingClientRect(),val=cx=>W.lo+clamp((cx-R.left)/R.width,0,1)*(W.hi-W.lo);
     const [a,b]=o.get(),v=val(ev.clientX);let hi=Math.abs(v-b)<Math.abs(v-a)||(a===b&&v>b);// the nearer handle (both on one spot: the side it's dragged to)
-    const th=hi?tHi:tLo;th.classList.add('on');
-    const mv=e2=>{const [a2,b2]=o.get(),w=snap(val(e2.clientX));if(hi){if(w<a2){hi=false;apply(w,a2);}else apply(a2,w);}else{if(w>b2){hi=true;apply(b2,w);}else apply(w,b2);}upd();};
-    mv(ev);const up=()=>{th.classList.remove('on');editOpen=false;window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);};
+    const th=hi?tHi:tLo;th.classList.add('on');let px=ev.clientX,ext=0,base=0,side=0;
+    // past an end the handle follows the pointer (further out goes on, back comes back, holding still holds) and the scale
+    // slides with it — never so far that the other handle drops off it
+    const push=x=>{const p0=px;px=x;if(x===p0)return;const sc=SP/Math.max(20,R.width);
+      if(side>=0){const d=Math.max(x,R.right)-Math.max(p0,R.right);if(d){if(!side&&d>0){side=1;base=W.hi;ext=0;}if(side===1)ext=Math.max(0,ext+d);}}
+      if(side<=0){const d=Math.min(x,R.left)-Math.min(p0,R.left);if(d){if(!side&&d<0){side=-1;base=W.lo;ext=0;}if(side===-1)ext=Math.max(0,ext-d);}}
+      if(!side)return;const [a2,b2]=o.get(),oth=side>0?Math.min(a2,b2):Math.max(a2,b2),m=Math.round(ext*sc/step)*step;
+      if(side>0){W.hi=fixN(Math.min(L[1],base+m));W.lo=Math.max(L[0],Math.min(oth,W.hi-SP));}else{W.lo=fixN(Math.max(L[0],base-m));W.hi=Math.min(L[1],Math.max(oth,W.lo+SP));}
+      if(!ext)side=0;};
+    const mv=e2=>{if(e2){push(e2.clientX);}const [a2,b2]=o.get(),w=snap(val(px));if(hi){if(w<a2){hi=false;apply(w,a2);}else apply(a2,w);}else{if(w>b2){hi=true;apply(b2,w);}else apply(w,b2);}upd();};
+    mv();const up=()=>{th.classList.remove('on');editOpen=false;window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);};
     window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);});
   lab.addEventListener('pointerdown',ev=>{ev.preventDefault();const x0=ev.clientX,[a0,b0]=o.get(),span=o.max-o.min;
-    const mv=e2=>{let d=(e2.clientX-x0)*span/320;d=clamp(d,o.min-a0,o.max-b0);apply(a0+d,b0+d);upd();};
+    const mv=e2=>{let d=(e2.clientX-x0)*span/320;d=clamp(d,L[0]-a0,L[1]-b0);apply(a0+d,b0+d);upd();};
     const up=()=>{editOpen=false;window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);};window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);});
   for(const [n,isHi] of [[nLo,false],[nHi,true]]){
     n.addEventListener('input',()=>{if(n.value===''||isNaN(+n.value))return;const [a,b]=o.get(),v=+n.value;isHi?apply(a,Math.max(a,v)):apply(Math.min(v,b),b);upd();});
@@ -3572,13 +4202,51 @@ function resetBtn(def,get,reset,step=.01,unit=''){const b=h('button',{class:'f-r
   b.onclick=e=>{e.stopPropagation();const d=dv();if(d==null)return;reset(Array.isArray(d)?[...d]:d);};
   const upd=()=>{const d=dv();if(d==null){b.style.visibility='hidden';return;}b.style.visibility='';const at=same(get(),d);b.disabled=at;b.title=at?'At its default':`Reset to ${show(d)}${unit}`;};
   return {el:b,upd};}
+/* sliders have no end: drag the thumb past either end and the value keeps going as far as the pointer goes past it, the
+   slider's range sliding along (at the slider's own scale; holding still holds the value). A setting that can't go further
+   stops it (hard limits: nothing below 0 for a setting that starts at 0, nothing past 100% for an amount out of 100%, nothing
+   past the top for an angle 0…359°). The range also slides to take in a value typed or keyframed outside it; the reset
+   button puts the range back as well. */
+function infLim(min,max,unit){return [min>=0?min:-Infinity,(unit==='%'&&min>=0&&max<=100)||(unit==='°'&&min>=0&&max<=360)?max:Infinity];}
+const fixN=x=>+(+x).toFixed(6);
+/* r: an <input type=range>; lim [floor, ceil] in the slider's own units. Returns {fit(v), pct(v), reset(), lim} */
+function infRange(r,lim){const [floor,ceil]=lim||infLim(+r.min,+r.max,''),st=()=>+r.step||1,R0=[+r.min,+r.max];
+  const win=(lo,hi)=>{r.min=fixN(lo);r.max=fixN(hi);};
+  const fit=v=>{v=+v;let lo=+r.min,hi=+r.max;const sp=hi-lo,s=st();if(!(sp>0)||!isFinite(v))return;
+    if(v>hi+1e-9){hi=Math.ceil(v/s-1e-9)*s;lo=Math.max(floor,hi-sp);if(hi-lo<sp)hi=lo+sp;}else if(v<lo-1e-9){lo=Math.floor(v/s+1e-9)*s;hi=Math.min(ceil,lo+sp);if(hi-lo<sp)lo=hi-sp;}else return;
+    win(lo,hi);r.value=v;};
+  const pct=v=>clamp((v-r.min)/(r.max-r.min)*100,0,100);
+  const reset=()=>win(R0[0],R0[1]);
+  /* past an end the value follows the pointer, at the slider's scale: further out goes on, back toward the slider comes back
+     (to where it was when the pointer went past the end), holding still holds. ext: how far past the end the pointer is (px) */
+  let px=0,ext=0,base=0,side=0,cap=Infinity,pushed=false;
+  const push=x=>{const rc=r.getBoundingClientRect(),th=7,s=st(),p0=px;px=x;if(!rc.width||x===p0)return;
+    const eR=rc.right-th,eL=rc.left+th,sc=(+r.max-+r.min)/Math.max(20,rc.width-2*th);
+    if(side>=0){const d=Math.max(x,eR)-Math.max(p0,eR);if(d){if(!side&&d>0){side=1;base=+r.max;ext=0;cap=Infinity;}if(side===1)ext=Math.max(0,Math.min(cap,ext+d));}}
+    if(side<=0){const d=Math.min(x,eL)-Math.min(p0,eL);if(d){if(!side&&d<0){side=-1;base=+r.min;ext=0;cap=Infinity;}if(side===-1)ext=Math.max(0,Math.min(cap,ext-d));}}
+    if(!side)return;const sp=+r.max-+r.min,lo0=+r.min,hi0=+r.max,mv=Math.round(ext*sc/s)*s;
+    const nv=fixN(side>0?clamp(base+mv,floor,ceil):clamp(base-mv,floor,ceil));
+    if(side>0){const lo=Math.max(floor,nv-sp);win(lo,Math.max(nv,lo+sp));}else{const hi=Math.min(ceil,nv+sp);win(Math.min(nv,hi-sp),hi);}
+    if(!ext)side=0;
+    if(Math.abs(+r.value-nv)<s/2&&lo0===+r.min&&hi0===+r.max)return;
+    r.value=nv;pushed=true;r.dispatchEvent(new Event('input',{bubbles:true}));
+    // the setting wouldn't go there (it has its own limit): back to where it is, and the pointer can't push past that
+    if(Math.abs(+r.value-nv)>s/2){const got=+r.value;win(lo0,hi0);fit(got);r.value=got;cap=Math.max(0,ext-Math.abs(nv-got)/sc);ext=cap;}};
+  r.addEventListener('pointerdown',e=>{px=e.clientX;ext=0;side=0;cap=Infinity;pushed=false;
+    const mv=e2=>push(e2.clientX),up=()=>{window.removeEventListener('pointermove',mv,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',up,true);
+      if(pushed)r.dispatchEvent(new Event('change',{bubbles:true}));};
+    window.addEventListener('pointermove',mv,true);window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',up,true);});
+  // the arrow keys go past the ends too
+  r.addEventListener('keydown',e=>{const s=st(),v=+r.value,up=e.key==='ArrowRight'||e.key==='ArrowUp',dn=e.key==='ArrowLeft'||e.key==='ArrowDown';
+    if((up&&v>=+r.max-s/2&&v<ceil)||(dn&&v<=+r.min+s/2&&v>floor)){e.preventDefault();const nv=fixN(clamp(v+(up?s:-s),floor,ceil));fit(nv);r.value=nv;r.dispatchEvent(new Event('input',{bubbles:true}));r.dispatchEvent(new Event('change',{bubbles:true}));}});
+  return {fit,pct,reset,lim:[floor,ceil]};}
 function slider(label,o){
-  const step=o.step||1,rng_=h('input',{type:'range',min:o.min,max:o.max,step}),num=h('input',{type:'number',step,class:'num'}),lab=h('label',{title:'Drag to scrub'},label);
+  const step=o.step||1,rng_=h('input',{type:'range',min:o.min,max:o.max,step}),inf=infRange(rng_,o.lim||infLim(o.min,o.max,o.unit)),num=h('input',{type:'number',step,class:'num'}),lab=h('label',{title:'Drag to scrub'},label);
   const apply=v=>{touch();o.set(+v);dirty=true;if(o.after)o.after();};
   const kfg=o.kf?kfGroup(o.kf.c,o.kf.prop):null;
   const def=o.def!==undefined?o.def:o.kf?propDef(o.kf.prop):null;
-  const rb=def==null?null:resetBtn(def,()=>+o.get(),v=>{checkpoint();o.set(v);dirty=true;if(o.after)o.after();upd();syncInspector();},step,o.unit||'');
-  const upd=(skipNum)=>{const v=o.get();rng_.value=v;if(!skipNum&&document.activeElement!==num)num.value=fmtNum(v,step);rng_.style.setProperty('--pct',clamp((v-o.min)/(o.max-o.min)*100,0,100)+'%');
+  const rb=def==null?null:resetBtn(def,()=>+o.get(),v=>{checkpoint();inf.reset();o.set(v);dirty=true;if(o.after)o.after();upd();syncInspector();},step,o.unit||'');
+  const upd=(skipNum)=>{const v=o.get();inf.fit(v);rng_.value=v;if(!skipNum&&document.activeElement!==num)num.value=fmtNum(v,step);rng_.style.setProperty('--pct',inf.pct(v)+'%');
     if(kfg)kfg.refresh();if(rb)rb.upd();};
   // o.snap: values a drag sticks to when it comes near (within 2.5% of the slider; hold Alt to move freely). Typing is exact.
   let alt=false;const near=v=>{if(!o.snap||alt)return v;const r=(o.max-o.min)*.025;for(const p of (typeof o.snap==='function'?o.snap():o.snap))if(Math.abs(v-p)<=r)return p;return v;};
@@ -3587,18 +4255,18 @@ function slider(label,o){
   num.addEventListener('input',()=>{if(num.value!==''&&!isNaN(+num.value)){apply(num.value);upd(true);}});
   num.addEventListener('change',()=>{editOpen=false;upd();});
   lab.addEventListener('pointerdown',ev=>{ev.preventDefault();const x0=ev.clientX,v0=+o.get(),span=o.max-o.min;
-    const mv=e2=>{alt=e2.altKey;const v=clamp(v0+(e2.clientX-x0)*span/320,o.min,o.max);apply(near(Math.round(v/step)*step));upd();};
+    const mv=e2=>{alt=e2.altKey;const v=clamp(v0+(e2.clientX-x0)*span/320,inf.lim[0],inf.lim[1]);apply(near(fixN(Math.round(v/step)*step)));upd();};
     const up=()=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);};window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);});
   inspSync.push(()=>upd());upd();
   return h('div',{class:'field'},h('div',{class:'f-top'},lab,rb&&rb.el,h('div',{class:'f-num'},num,o.unit?h('span',{class:'unit'},o.unit):null),kfg&&kfg.el),rng_);
 }
 /* ‹ ◆ › controls for a keyframable property: toggle a keyframe at the playhead, jump to the previous / next one */
 function kfGroup(c,prop){const btn=h('button',{class:'kf-btn',title:'Add / remove keyframe at playhead',html:icon('diamond',11,2.4)});
-  btn.onclick=()=>{checkpoint();const lt=localT(c),arr=c.kf[prop],i=arr.findIndex(k=>Math.abs(k.t-lt)<KF_EPS);
-    if(i>=0){const v=kfVal(c,prop,lt);arr.splice(i,1);if(!arr.length)c.p[prop]=v;}else upsertKf(arr,lt,kfVal(c,prop,lt));dirty=true;renderTimeline();syncInspector();};
-  const nav=dir=>{const lt=localT(c),arr=c.kf[prop];const k=dir<0?[...arr].reverse().find(k=>k.t<lt-KF_EPS):arr.find(k=>k.t>lt+KF_EPS);if(k){if(P.playing)pause();seek(c.start+k.t,true);}};
+  btn.onclick=()=>{checkpoint();const lt=localT(c),arr=c.kf[prop]||(c.kf[prop]=[]),i=arr.findIndex(k=>Math.abs(k.t-lt)<KF_EPS);
+    if(i>=0){const v=kfVal(c,prop,lt);arr.splice(i,1);if(!arr.length)setBase(c,prop,v);}else upsertKf(arr,lt,kfVal(c,prop,lt));dirty=true;renderTimeline();syncInspector();};
+  const nav=dir=>{const lt=localT(c),arr=c.kf[prop]||[];const k=dir<0?[...arr].reverse().find(k=>k.t<lt-KF_EPS):arr.find(k=>k.t>lt+KF_EPS);if(k){if(P.playing)pause();seek(c.start+k.t,true);}};
   const el=h('div',{class:'kf-grp'},h('button',{class:'kf-nav',title:'Previous keyframe',html:icon('stepBack',11,2.6),onclick:()=>nav(-1)}),btn,h('button',{class:'kf-nav',title:'Next keyframe',html:icon('stepFwd',11,2.6),onclick:()=>nav(1)}));
-  const refresh=()=>{const arr=c.kf[prop],lt=localT(c),on=arr.some(k=>Math.abs(k.t-lt)<KF_EPS);btn.className='kf-btn'+(on?' on':arr.length?' has':'');};
+  const refresh=()=>{const arr=c.kf[prop]||[],lt=localT(c),on=arr.some(k=>Math.abs(k.t-lt)<KF_EPS);btn.className='kf-btn'+(on?' on':arr.length?' has':'');};
   return {el,refresh};}
 /* ‹ ◆ › for a shape's points (next to Edit points): keyframing them makes the shape morph between keyframes. On a
    preset shape the ◆ turns it into points first */
@@ -3690,8 +4358,8 @@ function fontSelect(get,set,sample){const b=h('button',{class:'font-btn',title:'
 
 /* the Clip section's parts controls: how many equal pieces (1 = whole) and which way they're cut. Applied when the slider is let go */
 function partControls(c){const n0=c.parts?c.parts.n:1,lab=n=>n>1?`${n} parts`:'Whole';
-  const rng=h('input',{type:'range',min:'1',max:'10',step:'1'}),out=h('span',{class:'part-n'},lab(n0));rng.value=n0;
-  const pct=()=>rng.style.setProperty('--pct',(rng.value-1)/9*100+'%');pct();
+  const rng=h('input',{type:'range',min:'1',max:'10',step:'1'}),out=h('span',{class:'part-n'},lab(n0)),inf=infRange(rng,[1,Infinity]);inf.fit(n0);rng.value=n0;
+  const pct=()=>rng.style.setProperty('--pct',inf.pct(+rng.value)+'%');pct();
   rng.addEventListener('input',()=>{out.textContent=lab(+rng.value);pct();});
   rng.addEventListener('change',()=>{const n=+rng.value;if(n===(c.parts?c.parts.n:1))return;checkpoint();if(!splitParts(c,n,partAng(c.parts))){UNDO.pop();updUndoBtns();}dirty=true;refreshAll();});
   // the angle the pieces run along (0° side by side, 90° stacked); a split clip is cut again (its pieces start over)
@@ -3782,8 +4450,21 @@ function buildInspector0(){
   {const it=selItems();if(it.length>1){if(it.every(i=>i.k==='clip')){const G=[c,...it.map(i=>clipById(i.id)).filter(x=>x&&x!==c)];if(G.length>1){buildClipInspector(body,c,G);return;}}buildMultiInspector(body);return;}}
   if(SEL.k==='fx'){const e=c.fx.find(f=>f.id===SEL.fx);if(e){buildFxInspector(body,c,e);return;}SEL={k:'clip',id:c.id};}
   if(SEL.k==='trans'){const st=c[SEL.side==='out'?'tOut':'tIn'];if(isXf(st)&&xfPrev(c)){buildXfadeInspector(body,c);return;}if(st&&!isXf(st)){buildTransInspector(body,c,SEL.side);return;}SEL={k:'clip',id:c.id};}
+  if(SEL.k==='clip'&&wordSel(c)){buildWordInspector(body,c,WSEL.i);return;}
   buildClipInspector(body,c);
 }
+/* one word of a text with separate selection: its own settings, keyframable */
+function buildWordInspector(body,c,i){const words=textWords(c.text.content),W=wordClip(c,i,true);
+  setHead('Word',`“${words[i]}”`,TYPE_COL.text,TYPE_ICON.text);
+  const sl=(label,prop,o)=>slider(label,{...o,def:WORD_DEF[prop],kf:{c:W,prop},after:renderTimelineSoon,get:()=>kfVal(W,prop,localT(W)),set:v=>{setProp(W,prop,v);dirty=true;}});
+  const col=(label,prop)=>colorRow(label,()=>kfVal(W,prop,localT(W)),v=>{setProp(W,prop,v);dirty=true;},{c:W,prop},{grad:true});
+  body.append(card('Word',TYPE_ICON.text,
+    h('div',{class:'hint'},`Word ${i+1} of ${words.length} in “${c.name}”. Drag it on the preview to move it, or click another word. Click outside the words to go back to the whole text.`),
+    sl('Move X','wx',{min:-500,max:500,step:1,unit:'px'}),sl('Move Y','wy',{min:-500,max:500,step:1,unit:'px'}),
+    sl('Scale','ws',{min:10,max:400,step:1,unit:'%',snap:[50,100,150,200]}),sl('Rotation','wr',{min:-180,max:180,step:.5,unit:'°',snap:[-90,0,90]}),
+    sl('Opacity','wo',{min:0,max:100,step:1,unit:'%'}),col('Fill','fill'),col('Outline','strokeC'),
+    h('div',{class:'btn-row'},mini('type','Whole text',()=>{WSEL=null;buildInspector();dirty=true;}),
+      mini('reset','Reset word',()=>{checkpoint();if(c.text.wd)delete c.text.wd[i];dirty=true;renderTimeline();buildInspector();}))));}
 const TYPE_COL={video:'#5b8cff',image:'#2dd4bf',text:'#ffb24a',audio:'#34d399',shape:'#c084fc'};
 function buildProjectInspector(body){
   setHead('Inspector','Nothing selected','var(--p4)','layers');$('#inspBadge').style.color='var(--tx2)';
@@ -3804,7 +4485,7 @@ function setCanvasSize(w,hh){S.w=w;S.h=hh;resizeView();refreshAll();if($('#setPo
 function cropLayout(ow,oh,nw,nh){const K=nh/oh,r2=v=>Math.round(v*100)/100;
   const mul=(c,prop,f)=>{if(typeof c.p[prop]==='number')c.p[prop]=r2(c.p[prop]*f);for(const e of c.kf[prop]||[])if(typeof e.v==='number')e.v=r2(e.v*f);};
   for(const c of S.clips){if(c.type==='audio')continue;mul(c,'x',K);mul(c,'y',K);for(const p of ['shX','shY','shB','tsT','tsB','tsL','tsR'])mul(c,p,K);
-    if(c.type==='text'){c.text.size=r2(c.text.size*K);mul(c,'spacing',K);mul(c,'strokeW',K);
+    if(c.type==='text'){for(const i in c.text.wd||{}){const d=c.text.wd[i];for(const k of ['wx','wy']){if(d.p[k]!=null)d.p[k]=r2(d.p[k]*K);for(const e of d.kf[k]||[])e.v=r2(e.v*K);}}c.text.size=r2(c.text.size*K);for(const e of c.kf.tSize||[])e.v=r2(e.v*K);mul(c,'spacing',K);mul(c,'strokeW',K);
       for(const e of c.fx)if(e.type==='jitter'&&e.params.fadj)for(const a of e.params.fadj)if(a){if(a.x)a.x=r2(a.x*K);if(a.y)a.y=r2(a.y*K);}}
     else if(c.type==='shape'){for(const p of ['bw','bh','rad','strokeW','eb'])mul(c,p,K);}
     else{const s=SOURCES[c.src];if(!s||!s.w||!s.h)continue;// media re-fits the new frame by itself; zoom it so it ends up K × its old size
@@ -3828,16 +4509,19 @@ function toggleSettings(force){const pop=$('#setPop'),btn=$('#btnSettings'),on=f
   pop.classList.toggle('on',on);btn.classList.toggle('on',on);}
 /* G = every clip being edited (2+ when several clips are selected): controls show the first one's values and change all of them.
    Only the settings all of them have are shown; text content, start time, transitions and effects stay per clip. */
-function mergeCtl(G){const c=G[0],mg=mergeOf(c),un=m=>mini('merge','Unmerge',()=>{checkpoint();unmerge(m);refreshAll();});
+function mergeCtl(G){const c=G[0],mg=mergeOf(c),un=m=>mini('merge','Ungroup',()=>{checkpoint();unmerge(m);refreshAll();});
   if(G.length===1){if(!mg)return [];const cut=isCutter(c,localT(c));
-    return [h('div',{class:'hint',html:`Part of a merge of <b>${mg.length} clips</b>.${cut?' Its Cutout is on, so it cuts itself out of the track right below: lower its fill or opacity to see further down through it.':''} It keeps its own settings here.`}),
-      h('div',{class:'btn-row'},mini('merge','Select whole merge',()=>setSelIds(mg.map(o=>o.id))),un(c.merge))];}
-  if(mg&&mgWholeSel(c.merge))return [h('div',{class:'hint'},'Merged: they select and move as one. Click a part again to work on it on its own.'),h('div',{class:'btn-row'},un(c.merge))];
-  const ok=mergeable(mergeSet(G)),b=mini('merge','Merge',doMerge);if(!ok){b.disabled=true;b.title='Only clips that touch side by side on a track, or overlap in time on different tracks';}
+    return [h('div',{class:'hint',html:`Part of a group of <b>${mg.length} clips</b>.${cut?' Its Cutout is on, so it cuts itself out of the track right below: lower its fill or opacity to see further down through it.':''} It keeps its own settings here.`}),
+      h('div',{class:'btn-row'},mini('merge','Select whole group',()=>setSelIds(mg.map(o=>o.id))),un(c.merge))];}
+  if(mg&&mgWholeSel(c.merge))return [h('div',{class:'hint'},'Grouped: they select and move as one. Click a part again to work on it on its own.'),h('div',{class:'btn-row'},un(c.merge))];
+  const ok=mergeable(mergeSet(G)),b=mini('merge','Group',doMerge);if(!ok){b.disabled=true;b.title='Only clips that touch side by side on a track, or overlap in time on different tracks';}
   return [h('div',{class:'btn-row'},b)];}
 /* the Highlight section of the Text tab (one text clip) */
+/* the Clip card's switch for separate word selection (turns Word appearing off; Word appearing turns it off) */
+function sepToggle(c){const el=toggleRow('Separate selection',()=>!!c.text.sep&&hlMode(c.text)!=='appear',v=>{c.text.sep=v;if(v&&hlMode(c.text)==='appear')c.text.hl.on=false;if(!v)WSEL=null;},renderTimeline,buildInspector);
+  el.title='Click a word of the selected text to select just that word, and move, scale, turn or colour it on its own. Can’t be used with Word appearing.';return el;}
 function hlControls(c){const tx=c.text,hl=tx.hl,words=textWords(tx.content),md=hlMode(tx),
-    sw=(label,m)=>toggleRow(label,()=>hlMode(tx)===m,v=>{tx.hl={...HL_DEF,...(tx.hl||{}),on:v,mode:m};},renderTimeline,buildInspector),
+    sw=(label,m)=>toggleRow(label,()=>hlMode(tx)===m,v=>{tx.hl={...HL_DEF,...(tx.hl||{}),on:v,mode:m};if(v&&m==='appear'){tx.sep=false;WSEL=null;}},renderTimeline,buildInspector),
     out=[h('div',{class:'c-sub'},'Words'),sw('Highlight a word','hl')],tail=[sw('Word appearing','appear')];// each switch's settings sit right under it
   if(!md)return out.concat(tail);if(md==='appear'){out.push(...tail);tail.length=0;}
   const set=fn=>v=>{fn(v);dirty=true;renderTimelineSoon();};
@@ -3869,7 +4553,7 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
     if(!multi)return slider(label,{...o,get:()=>gx(c),set:v=>sx(c,v)});
     if(!differ(gx))return slider(label,{...o,kf:null,get:()=>gx(c),set:v=>all(x=>sx(x,v))});
     const base=G.map(gx),half=(o.max-o.min)/2;let d=0;
-    const el=slider(label+' +/−',{...o,kf:null,def:0,snap:null,min:-half,max:half,get:()=>d,set:v=>{d=v;G.forEach((x,i)=>sx(x,o.free?base[i]+v:clamp(base[i]+v,o.min,o.max)));}});
+    const el=slider(label+' +/−',{...o,kf:null,def:0,snap:null,min:-half,max:half,get:()=>d,set:v=>{d=v;G.forEach((x,i)=>sx(x,o.free?base[i]+v:clamp(base[i]+v,...(o.lim||infLim(o.min,o.max,o.unit)))));}});
     el.classList.add('rel');el.title=`${label} differs between the selected clips: this adds the same amount to each`;return el;};
   if(multi){const kinds={video:'video clips',image:'image clips',text:'text clips',audio:'audio clips',shape:'shapes'};
     setHead(`Editing ${G.length} ${same?kinds[c.type]:'clips'} together`,`${G.length} ${same?kinds[c.type]:'clips'} selected`,same?TYPE_COL[c.type]:'var(--p4)',same?TYPE_ICON[c.type]:'copy');
@@ -3884,7 +4568,7 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
   body.append(card('Clip',TYPE_ICON[c.type],h('div',{class:'field'},name),
     h('div',{class:'grid2'},nbox('Start',()=>c.start,v=>{const lp=linkOf(c),st=freeDelta(lp?[{o:c,s0:0},{o:lp,s0:0}]:[{o:c,s0:0}],Math.max(0,v),0);if(st!=null){c.start=st;if(lp)lp.start=st;}}),nbox('Duration',()=>c.dur,v=>{const d0=c.dur,k0=JSON.parse(JSON.stringify(c.kf));setClipDur(c,v);syncLink(c);scaleKfs(c,k0,d0);clampInner(c);})),
     h('div',{class:'btn-row'},mini('scissors','Split',doSplit),mini('copy','Duplicate',doDup),mini('trash','Delete',doDelete,'danger')),...mergeCtl([c]),
-    ...(canPart(c)?partControls(c):[])));}
+    ...(canPart(c)?partControls(c):[]),...(c.type==='text'?[sepToggle(c)]:[])));}
   // with several clips each one keeps its own keyframes: a change is set at each clip's own point in time
   const stfS=(label,prop,ax)=>{const el=numS(label,{min:-100,max:100,step:.5,unit:'%',def:0,snap:()=>stfSnaps(c,ax),kf:{c,prop},after:()=>{renderTimelineSoon();stfShow(ax);}},x=>kfVal(x,prop,localT(x)),(x,v)=>setProp(x,prop,v));
     el.title=(ax==='x'?'Where the width stretches from: −100% left edge, 0 centre, 100% right edge':'Where the height stretches from: −100% top edge, 0 centre, 100% bottom edge')+'. Dragging snaps to the edges and the centre, or the cropped edges and centre on a cropped picture (hold Alt to move freely).';
@@ -3895,7 +4579,9 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
   const rcS=(label,prop,ax)=>{const el=numS(label,{min:-200,max:200,step:.5,unit:'%',def:0,snap:[-100,0,100],kf:{c,prop},after:()=>{renderTimelineSoon();stfShow(ax);}},x=>kfVal(x,prop,localT(x)),(x,v)=>setProp(x,prop,v));
     el.title=(ax==='rcx'?'What it turns around, across: −100% left edge, 0 middle, 100% right edge':'What it turns around, up and down: −100% top edge, 0 middle, 100% bottom edge')+'. Dragging snaps to the edges and the middle (hold Alt to move freely).';
     el.addEventListener('pointerdown',()=>stfShow(ax,true));return el;};
-  const kfS=(label,prop,min,max,step,unit,free)=>numS(label,{min,max,step,unit,free,after:renderTimelineSoon,kf:{c,prop}},x=>kfVal(x,prop,localT(x)),(x,v)=>setProp(x,prop,v));
+  // a text setting with keyframes (its value without them lives in the text)
+  const txS=(label,prop,o)=>numS(label,{...o,after:renderTimelineSoon,kf:{c,prop}},x=>kfVal(x,prop,localT(x)),(x,v)=>setProp(x,prop,v));
+  const kfS=(label,prop,min,max,step,unit,free,lim)=>numS(label,{min,max,step,unit,free,lim,after:renderTimelineSoon,kf:{c,prop}},x=>kfVal(x,prop,localT(x)),(x,v)=>setProp(x,prop,v));
   const kfC=(label,prop)=>lockIf(colorRow(label,()=>kfVal(c,prop,localT(c)),v=>all(x=>setProp(x,prop,v)),multi?null:{c,prop},{grad:prop==='fill'||prop==='strokeC'}),label,x=>kfVal(x,prop,localT(x)));
   if(T_ALL){const tx=c.text;
     const ta=h('textarea',{class:'ta',spellcheck:'false'});ta.value=tx.content;ta.addEventListener('input',()=>{touch();tx.content=ta.value;dirty=true;renderTimelineSoon();});ta.addEventListener('change',()=>{editOpen=false;if(tx.hl&&tx.hl.on)buildInspector();});
@@ -3906,17 +4592,19 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
       fsel.title=on?'Font is set by Text Jitter while it’s active':'Choose font';const n=fsel.querySelector('.fb-n');if(n)n.textContent=on?'Set by Text Jitter':`${FONTS.length} fonts`;fitFontNamesSoon();};
     inspSync.push(fsUpd);fsUpd();
     body.append(card('Text','type',...(multi?[]:[h('div',{class:'field'},ta)]),h('div',{class:'field'},fsel),
-      numS('Size',{min:10,max:600,unit:'px',def:TEXT_DEF.size,after:renderTimelineSoon},x=>x.text.size,(x,v)=>x.text.size=v),
-      numS('Weight',{min:100,max:900,step:10,def:TW_DEF,snap:[100,200,300,400,500,600,700,800,900],after:renderTimelineSoon},x=>+x.text.weight||TW_DEF,(x,v)=>x.text.weight=v),
-      numS('Font rounding',{min:0,max:24,step:.5,unit:'px',def:0,after:renderTimelineSoon},x=>+x.text.round||0,(x,v)=>x.text.round=v),
-      numS('Letter width',{min:50,max:200,step:1,unit:'%',def:100,snap:[50,75,100,125,150,200],after:renderTimelineSoon},x=>+x.text.lw||100,(x,v)=>x.text.lw=v),
-      numS('Letter height',{min:50,max:200,step:1,unit:'%',def:100,snap:[50,75,100,125,150,200],after:renderTimelineSoon},x=>+x.text.lh||100,(x,v)=>x.text.lh=v),
+      txS('Size','tSize',{min:10,max:600,unit:'px',def:TEXT_DEF.size}),
+      txS('Weight','tWt',{min:100,max:900,step:10,def:TW_DEF,snap:[100,200,300,400,500,600,700,800,900]}),
+      txS('Font rounding','tRnd',{min:0,max:24,step:.5,unit:'px',def:0}),
+      txS('Letter width','tLW',{min:50,max:200,step:1,unit:'%',def:100,snap:[50,75,100,125,150,200]}),
+      txS('Letter height','tLH',{min:50,max:200,step:1,unit:'%',def:100,snap:[50,75,100,125,150,200]}),
       toggleRow('Justify',()=>G.every(x=>x.text.just),v=>{for(const x of G){if(v&&!x.text.jw){const lt=localT(x),b=elemBox(x,lt),kx=Math.max(.01,kfVal(x,'stX',lt)??100)/100;
           x.text.jw=Math.round(clamp(b?b.w/kx:600,120,S.w*.7));}x.text.just=v;}},renderTimeline,buildInspector),
       kfC('Fill','fill'),
       kfS('Letter spacing','spacing',-30,80,1,'px'),
       kfC('Outline','strokeC'),
       kfS('Outline width','strokeW',0,30,.5,'px'),
+      lockIf(toggleRow('Cutout',()=>cutOn(c),v=>all(x=>{x.text.cut=v;if(v)x.text.invert=false;}),renderTimeline,buildInspector),'Cutout',x=>cutOn(x)),
+      lockIf(toggleRow('Mask',()=>!!tx.invert,v=>all(x=>{x.text.invert=v;if(v)x.text.cut=false;}),renderTimeline,buildInspector),'Mask',x=>!!x.text.invert),
       ...(multi?[]:hlControls(c)),
       tpRow(c,G,multi)));}
   if(G.every(x=>x.type==='shape')){const sh=c.shape,d=shapeDef(sh),one=G.every(x=>x.shape.kind===sh.kind),big=Math.max(S.w,S.h)*2;
@@ -3936,7 +4624,7 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
       kfS('Position X','x',-S.w,S.w,1,'px',true),kfS('Position Y','y',-S.h,S.h,1,'px',true),kfS('Zoom','scale',1,500,.5,'%'),
       ...(G.every(x=>isPic(x)||x.type==='text')?[kfS('Stretch width','stX',1,500,.5,'%'),kfS('Stretch height','stY',1,500,.5,'%'),
         stfS('Stretch focus width','sfX','x'),stfS('Stretch focus height','sfY','y')]:[]),kfS('Rotation','rotation',-360,360,.5,'°'),rcS('Rotation center horizontal','rcX','rcx'),rcS('Rotation center vertical','rcY','rcy'),
-      kfS('Perspective top','pT',-100,100,.5,'%'),kfS('Perspective bottom','pB',-100,100,.5,'%'),kfS('Perspective right','pR',-100,100,.5,'%'),kfS('Perspective left','pL',-100,100,.5,'%'),
+      kfS('Perspective top','pT',-100,100,.5,'%',false,[-100,100]),kfS('Perspective bottom','pB',-100,100,.5,'%',false,[-100,100]),kfS('Perspective right','pR',-100,100,.5,'%',false,[-100,100]),kfS('Perspective left','pL',-100,100,.5,'%',false,[-100,100]),
       kfS('Shift horizontal','sH',-100,100,.5,'%'),kfS('Shift vertical','sV',-100,100,.5,'%'),
       kfS('Warp','warp',-100,100,.5,'%'),wcS('Warp center horizontal','wcX','wcx'),wcS('Warp center vertical','wcY','wcy'),kfS('Opacity','opacity',0,100,1,'%'),
       lockIf(toggleRow('Mirror tile ∞',()=>!!c.tile,v=>all(x=>x.tile=v),null,buildInspector),'Mirror tile',x=>!!x.tile),
@@ -3945,6 +4633,12 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
     if(G.every(isPic))body.append(card('Crop','fit',
       ...(multi?[]:[h('div',{class:'btn-row'},isCropSel(c)?mini('check','Done',()=>setCropEdit(null),'on'):mini('fit','Crop on canvas',()=>{if(!visibleNow(c))seek(c.start);setCropEdit(c.id);}))]),
       kfS('Left','crL',0,99,.5,'%'),kfS('Right','crR',0,99,.5,'%'),kfS('Top','crT',0,99,.5,'%'),kfS('Bottom','crB',0,99,.5,'%'),kfS('Crop blur','crBl',0,300,1,'px'),kfS('Corner radius','rad',0,Math.max(S.w,S.h)/2,1,'px')));
+    if(G.every(x=>x.type==='text'))body.append(card('Crop','fit',
+      ...(multi?[]:[h('div',{class:'btn-row'},isCropSel(c)?mini('check','Done',()=>setCropEdit(null),'on'):mini('fit','Crop on canvas',()=>{if(!visibleNow(c))seek(c.start);setCropEdit(c.id);}))]),
+      kfS('Left','crL',0,99,.5,'%'),kfS('Right','crR',0,99,.5,'%'),kfS('Top','crT',0,99,.5,'%'),kfS('Bottom','crB',0,99,.5,'%'),kfS('Crop blur','crBl',0,300,1,'px')));
+    if(!multi&&c.matte)body.append(card('Object','target',h('div',{class:'btn-row'},mini('target','Refine selection',()=>startObjSelect(c,true))),
+      numS('Edge softness',{min:0,max:20,step:.5,unit:'px',def:0},x=>+x.mSoft||0,(x,v)=>x.mSoft=v),
+      numS('Grow / shrink',{min:-8,max:8,step:1,def:0},x=>+x.mGrow||0,(x,v)=>x.mGrow=v)));
     if(G.every(canGrade)){const k0=HSL_SEL,hu=HSL_COLS.find(x=>x[0]===k0)[2],C=(hh,sa=95,l=55)=>`hsl(${hh} ${sa}% ${l}%)`;
       const used=k=>G.some(x=>['H','S','L'].some(q=>{const p='h'+k+q;return x.kf[p].length||Math.abs(x.p[p])>1e-4;}));
       const dots=h('div',{class:'hsl-dots'},h('button',{class:'hsl-pick'+(PICK_HSL?' on':''),title:'Pick a colour from the preview',html:icon('pipette',15),onclick:()=>setHslPick(!PICK_HSL)}),
@@ -4216,12 +4910,12 @@ const TP_KEY='craftcut.textPresets',TP_SKIP=new Set(['x','y','scale','rotation',
 const TP_CLIP=['glow','shN','shLayers','shStep','shMode','shx'];
 const tpList=()=>{const l=lsGet(TP_KEY,[]);return Array.isArray(l)?l:[];};
 const tpClone=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
-function tpTake(c){const lt=localT(c),tx=tpClone(c.text),p={};delete tx.content;if(tx.hl)delete tx.hl.times;
+function tpTake(c){const lt=localT(c),tx=tpClone(txAt(c,lt)),p={};delete tx.content;if(tx.hl)delete tx.hl.times;
   for(const k in c.p)if(!TP_SKIP.has(k)){const v=tpClone(kfVal(c,k,lt));if(v!==undefined)p[k]=v;}
   const o={};for(const k of TP_CLIP)if(c[k]!==undefined)o[k]=tpClone(c[k]);
   return {text:tx,p,clip:o,sample:(c.text.content||'').split('\n')[0].trim().slice(0,18)||'Aa'};}
 function tpApply(c,pr){const keep={content:c.text.content,times:c.text.hl&&c.text.hl.times};
-  c.text={...JSON.parse(JSON.stringify(pr.text)),content:keep.content};if(c.text.hl&&keep.times)c.text.hl.times=keep.times;
+  c.text={...JSON.parse(JSON.stringify(pr.text)),content:keep.content};if(c.text.hl&&keep.times)c.text.hl.times=keep.times;for(const k of TXP_K)c.kf[k]=[];
   for(const k in pr.p){c.p[k]=JSON.parse(JSON.stringify(pr.p[k]));c.kf[k]=[];}
   for(const k of TP_CLIP){if(pr.clip&&pr.clip[k]!==undefined)c[k]=JSON.parse(JSON.stringify(pr.clip[k]));else delete c[k];}
   ensureFont(c.text.font);if(c.text.hl&&c.text.hl.font)ensureFont(c.text.hl.font);}
@@ -4270,22 +4964,24 @@ function openCtx(x,y,c){const m=$('#ctx');m.innerHTML='';const vis=c.type!=='aud
   const lk=linkOf(c);if(lk)m.append(item('link','Unlink audio',()=>{checkpoint();delete c.link;delete lk.link;SEL={k:'clip',id:c.id};refreshAll();}));
   else if(c.type==='video'&&SOURCES[c.src]&&SOURCES[c.src].hasAudio)m.append(item('music','Detach audio',()=>{checkpoint();addLinkedAudio(c);SEL={k:'clip',id:c.id};refreshAll();}));
   if(canTranscribe(c))m.append(item('captions','Auto transcribe…',()=>openTranscribe(c)));
+  if(isPic(c))m.append(item('target',c.matte?'Refine object…':'Separate object…',()=>startObjSelect(c,!!c.matte)));
   if(vis)m.append(item('type','Add text at playhead',()=>{addText({time:P.t});refreshAll();},{kbd:'T'}),item('shapes','Add shape at playhead…',()=>pickShape({time:P.t})));
   if(c.type==='shape')m.append(item('shapes','Change shape…',()=>pickShape({change:[c.id]})));
   {const ids=selIds(),cs=ids.length>1&&ids.includes(c.id)?ids.map(clipById).filter(Boolean):null,mg=mergeOf(c);
-    if(cs&&!(mg&&mgWholeSel(c.merge)))m.append(item('merge','Merge clips',doMerge,{dis:!mergeable(mergeSet(cs))}));
-    if(mg)m.append(item('merge','Unmerge',()=>{checkpoint();unmerge(c.merge);refreshAll();}));}
+    if(cs&&!(mg&&mgWholeSel(c.merge)))m.append(item('merge','Group clips',doMerge,{dis:!mergeable(mergeSet(cs))}));
+    if(mg)m.append(item('merge','Ungroup',()=>{checkpoint();unmerge(c.merge);refreshAll();}));}
   const it=selItems(),cnt=k=>it.filter(i=>i.k===k).length,many=it.length>1&&isSel({k:'clip',id:c.id}),lbl=many?' '+selDesc(cnt('clip'),cnt('fx'),cnt('trans')):'';
-  m.append(h('div',{class:'ctx-sep'}),item('copy','Copy'+lbl,doCopy,{kbd:'⌘C'}),item('scissors','Cut'+lbl,doCut,{kbd:'⌘X'}),item('clipboard','Paste at playhead',()=>doPaste(),{kbd:'⌘V',dis:!CLIPBOARD}),
+  m.append(h('div',{class:'ctx-sep'}),item('copy','Copy'+lbl,doCopy,{kbd:'⌘C'}),item('scissors','Cut'+lbl,doCut,{kbd:'⌘X'}),item('clipboard','Paste at playhead',()=>pasteAny(),{kbd:'⌘V'}),
+    ...(vis?[item('image','Copy current frame',()=>copyFrame(c),{dis:!(P.t>=c.start&&P.t<c.start+c.dur)})]:[]),
     h('div',{class:'ctx-sep'}),item('scissors','Split at playhead',doSplit,{kbd:'S'}),item('copy','Duplicate'+(many?' '+selDesc(cnt('clip'),0,0):''),doDup,{kbd:'⌘D'}),
     ...(DUP_END.has(c.type)?[item('copy','Duplicate at last frame',()=>dupAtEnd(c))]:[]),
     item('trash','Delete'+lbl,()=>{if(!many)SEL={k:'clip',id:c.id};doDelete();},{kbd:'⌫',danger:true}));
   m.classList.add('on');const r=m.getBoundingClientRect();m.style.left=Math.min(x,window.innerWidth-r.width-8)+'px';m.style.top=Math.min(y,window.innerHeight-r.height-8)+'px';}
 function openLaneCtx(x,y,trackId,time){const m=$('#ctx');m.innerHTML='';const tr=S.tracks.find(t=>t.id===trackId);
   const b=h('button',{class:'ctx-i',html:icon('type',14)+'<span>Add text here</span><kbd>T</kbd>'});b.onclick=()=>{closeCtx();addText({track:trackId,time});refreshAll();};
-  const pb=h('button',{class:'ctx-i',html:icon('clipboard',14)+'<span>Paste here</span><kbd>⌘V</kbd>'});pb.disabled=!CLIPBOARD;pb.onclick=()=>{closeCtx();doPaste(time,trackId);};
+  const pb=h('button',{class:'ctx-i',html:icon('clipboard',14)+'<span>Paste here</span><kbd>⌘V</kbd>'});pb.onclick=()=>{closeCtx();pasteAny(time,trackId);};
   const sb=h('button',{class:'ctx-i',html:icon('shapes',14)+'<span>Add shape here…</span>'});sb.onclick=()=>{closeCtx();pickShape({track:trackId,time});};
-  m.append(h('div',{class:'ctx-h'},tr?tr.name:'Track'));if(tr&&trackKind(tr)==='video')m.append(b,sb);m.append(pb);
+  m.append(h('div',{class:'ctx-h'},tr?tr.name:'Track'));if(tr&&trackKind(tr)==='video')m.append(b,sb);m.append(pb);if(tr)m.append(h('div',{class:'ctx-sep'}),delTrackItem(tr));
   m.classList.add('on');const r=m.getBoundingClientRect();m.style.left=Math.min(x,window.innerWidth-r.width-8)+'px';m.style.top=Math.min(y,window.innerHeight-r.height-8)+'px';}
 function closeCtx(){$('#ctx').classList.remove('on');}
 window.addEventListener('pointerdown',e=>{if(!e.target.closest('#ctx'))closeCtx();},true);
@@ -4304,14 +5000,20 @@ tlScroll.addEventListener('pointerdown',e=>{if(e.button!==2||e.target.closest('.
 /* right-click a track name: move the track up / down past its neighbour of the same kind (video stays above audio) */
 function trackMoveTarget(tr,dir){const i=S.tracks.indexOf(tr),o=S.tracks[i+dir];return o&&trackKind(o)===trackKind(tr)?i+dir:-1;}
 function moveTrack(tr,dir){const j=trackMoveTarget(tr,dir);if(j<0)return;checkpoint();const i=S.tracks.indexOf(tr);S.tracks.splice(i,1);S.tracks.splice(j,0,tr);dirty=true;refreshAll();}
+/* Delete track (right-click a track): the track goes, with whatever is on it (linked audio elsewhere stays, unlinked); undoable */
+function deleteTrack(tr){if(!tr||!S.tracks.includes(tr))return;if(S.tracks.filter(t=>trackKind(t)===trackKind(tr)).length<=1){toast(`Keep at least one ${trackKind(tr)} track`);return;}checkpoint();const on=S.clips.filter(c=>c.track===tr.id);
+  deleteItems(on.map(c=>({k:'clip',id:c.id})),false);S.tracks=S.tracks.filter(t=>t!==tr);
+  if(SEL&&!clipById(SEL.id))SEL=null;refreshAll();toast(`Deleted “${tr.name}”`+(on.length?` and ${on.length} clip${on.length>1?'s':''} on it`:''));}
+function delTrackItem(tr){const n=S.clips.filter(c=>c.track===tr.id).length,b=h('button',{class:'ctx-i danger',html:icon('trash',14)+`<span>Delete track${n?` (${n} clip${n>1?'s':''})`:''}</span>`});
+  b.disabled=S.tracks.filter(t=>trackKind(t)===trackKind(tr)).length<=1;b.onclick=()=>{closeCtx();deleteTrack(tr);};return b;}
 function trackCtx(e,tr){const mn=$('#ctx');mn.innerHTML='';
   const it=(ic,l,dir)=>{const b=h('button',{class:'ctx-i',html:icon(ic,14)+`<span>${l}</span>`});b.disabled=trackMoveTarget(tr,dir)<0;b.onclick=()=>{closeCtx();moveTrack(tr,dir);};return b;};
-  mn.append(h('div',{class:'ctx-h'},tr.name),it('arrUp','Move up',-1),it('arrDown','Move down',1));
+  mn.append(h('div',{class:'ctx-h'},tr.name),it('arrUp','Move up',-1),it('arrDown','Move down',1));mn.append(h('div',{class:'ctx-sep'}),delTrackItem(tr));
   mn.classList.add('on');const r=mn.getBoundingClientRect();mn.style.left=Math.min(e.clientX,innerWidth-r.width-8)+'px';mn.style.top=Math.min(e.clientY,innerHeight-r.height-8)+'px';}
 tlContent.addEventListener('contextmenu',e=>{const th=e.target.closest('.track-head');if(th){e.preventDefault();const tr=S.tracks.find(x=>x.id===th.dataset.track);if(tr)trackCtx(e,tr);return;}e.preventDefault();
   if(RD.on){const x={clientX:e.clientX,clientY:e.clientY,target:e.target,preventDefault(){}};RD.pending=()=>tlCtx(x);return;}
   if(RD.justPanned)return;tlCtx(e);});
-ovl.addEventListener('contextmenu',e=>{e.preventDefault();if(DRAW.on)return;const c=topHit(ptProj(e));if(!c)return;if(!selIds().includes(c.id))select({k:'clip',id:c.id});openCtx(e.clientX,e.clientY,c);});
+ovl.addEventListener('contextmenu',e=>{e.preventDefault();if(DRAW.on||OBJ.on)return;const c=topHit(ptProj(e));if(!c)return;if(!selIds().includes(c.id))select({k:'clip',id:c.id});openCtx(e.clientX,e.clientY,c);});
 
 /* drag & drop */
 let DRAG_KIND=null;window.addEventListener('dragend',()=>{DRAG_KIND=null;});
@@ -4344,6 +5046,7 @@ function openExport(){if(projectEnd()<=0){toast('Add some clips before exporting
 async function startExport(){
   const mime=pickMime();if(!mime||!view.captureStream){toast('This browser cannot record video — try Chrome');return;}
   ensureAudio();if(AC)try{await AC.resume();}catch(e){}
+  await ensureMattes();// object layers' cut-outs, before the first frame is drawn
   pause();P.exporting=true;resizeView();seek(0);SEL_BEFORE=SEL;$('#expGo').disabled=true;$('#expGo').textContent='Rendering…';$('#expCancel').textContent='Cancel';
   await new Promise(r=>setTimeout(r,700));
   const vs=view.captureStream(S.fps),tracks=[...vs.getVideoTracks()];if(REC_DEST)tracks.push(...REC_DEST.stream.getAudioTracks());
@@ -4391,10 +5094,11 @@ window.addEventListener('keydown',e=>{if(homeOpen())return;// Home screen: no ed
     if(document.activeElement&&document.activeElement!==document.body&&document.body.classList.contains('maker-tab')){document.activeElement.blur();}
     // in the transition maker tab Space plays / pauses the transition preview
     if(document.body.classList.contains('maker-tab')){if(typeof TM!=='undefined'&&TM)tmPlay(!TM.playing);return;}
-    if(DRAW.on||$('#picker').classList.contains('on')||document.querySelector('.modal.on'))return;
+    if(DRAW.on||OBJ.on||$('#picker').classList.contains('on')||document.querySelector('.modal.on'))return;
     if(document.activeElement&&document.activeElement!==document.body)document.activeElement.blur();togglePlay();return;}
 },true);
 window.addEventListener('keyup',e=>{if((e.key===' '||e.code==='Space')&&!typingIn(e.target))e.preventDefault();},true);
+window.addEventListener('keyup',e=>{if(e.key==='Alt'&&OBJ.on&&!OBJ.paint){OBJ.paintAs=0;dirty=true;}});
 window.addEventListener('keydown',e=>{if(document.body.classList.contains('maker-tab')&&!CPOP)return;
   if(CPOP&&e.key==='Escape'){closeColorPop();return;}
   if($('#trModal').classList.contains('on')){if(e.key==='Escape'&&!TR)closeTranscribe();return;}
@@ -4405,6 +5109,17 @@ window.addEventListener('keydown',e=>{if(document.body.classList.contains('maker
     if(k==='Escape'){e.preventDefault();closeCtx();endShapeDraw(false);}else if(k==='Enter'){e.preventDefault();endShapeDraw(true);}
     else if(k==='Backspace'||k==='Delete'||((e.metaKey||e.ctrlKey)&&k.toLowerCase()==='z')){e.preventDefault();DRAW.pts.pop();drawHintUpd();dirty=true;}
     return;}
+  /* object selection: Esc cancels (or stops following), Enter separates, ⌘Z undoes paint, [ ] brush size, X swaps Object / Background (⌥ while held);
+     the arrow keys still step frames to pick a better one */
+  if(OBJ.on&&!$('#picker').classList.contains('on')&&!e.target.matches('textarea,select,input:not([type=range])')){const k=e.key;
+    if(k==='Escape'){e.preventDefault();if(OBJ.busy)OBJ.stop=true;else objEnd();return;}
+    if(OBJ.busy)return;
+    if(k==='Enter'){e.preventDefault();objFinish(OBJ.refine?(OBJ.c.type==='video'?'fwd':'frame'):'sep');return;}
+    if((e.metaKey||e.ctrlKey)&&k.toLowerCase()==='z'){e.preventDefault();objUndo();return;}
+    if(k==='['||k===']'){e.preventDefault();OBJ.size=clamp(OBJ.size*(k===']'?1.2:1/1.2),4,120);objHintUpd();dirty=true;return;}
+    if(k.toLowerCase()==='x'&&!e.metaKey&&!e.ctrlKey){OBJ.brush=OBJ.brush==='bg'?'fg':'bg';objHintUpd();dirty=true;return;}
+    if(k==='Alt'){OBJ.paintAs=OBJ.brush==='bg'?1:2;dirty=true;return;}
+    if(!/^Arrow(Left|Right)$/.test(k))return;}
   if(e.key==='Escape'&&($('#picker').classList.contains('on')||$('#ctx').classList.contains('on'))){closePicker();closeCtx();return;}
   if($('#picker').classList.contains('on'))return;
   if(e.target.matches('input,textarea,select')){if(e.key==='Escape')e.target.blur();return;}
@@ -4416,7 +5131,7 @@ window.addEventListener('keydown',e=>{if(document.body.classList.contains('maker
   if(mod&&k==='d'){e.preventDefault();doDup();return;}
   if(mod&&k==='c'){e.preventDefault();doCopy();return;}
   if(mod&&k==='x'){e.preventDefault();doCut();return;}
-  if(mod&&k==='v'){e.preventDefault();doPaste();return;}
+  if(mod&&k==='v'){clearTimeout(PASTE_WAIT);PASTE_WAIT=setTimeout(()=>{PASTE_WAIT=null;doPaste();},150);return;}
   if(mod&&k==='b'){e.preventDefault();doSplit();return;}
   if(mod)return;
   {const ak={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key],st=e.shiftKey?5:1;
@@ -4491,7 +5206,7 @@ function newProject(){const id=uid('p'),now=Date.now(),l=projIndex();
 async function openProject(id){const meta=projIndex().find(m=>m.id===id),d=lsGet(LS_P(id),null);if(!meta||!d){toast('That project couldn’t be found');showHome();return;}
   if(P.playing)pause();closeCtx();closeGlobalCard();
   for(const k in MEDIA){const el=MEDIA[k].el;try{el.pause();el.removeAttribute('src');el.load();}catch(e){}delete MEDIA[k];}
-  const st=d.S;S.w=st.w;S.h=st.h;S.bg=st.bg;S.fps=st.fps;S.tracks=st.tracks;S.clips=st.clips;S.clips.forEach(fixClip);OV.crop=OV.edit=null;if(DRAW.on)endShapeDraw(false);
+  const st=d.S;S.w=st.w;S.h=st.h;S.bg=st.bg;S.fps=st.fps;S.tracks=st.tracks;S.clips=st.clips;S.clips.forEach(fixClip);ensureMattes();if(OBJ.on)objEnd();OV.crop=OV.edit=null;if(DRAW.on)endShapeDraw(false);
   BIN.length=0;BIN.push(...(d.bin||[]));UNDO.length=0;REDO.length=0;SEL=null;TL.speedClip=null;TL.extent=0;P.t=d.t||0;fpsAuto=d.fpsAuto??S.clips.length>0;
   TL_FRAC=d.tlFrac||TL_DEFAULT;applyTlH();
   PROJ=id;$('#projName').value=meta.name;updMeta(id,{opened:Date.now()});
@@ -4680,25 +5395,26 @@ const tmSecs=t=>(t*TM.dur).toFixed(2)+'s';
 /* one property: label (drag to scrub), value, keyframe diamond, slider. Sizes use a log slider so 0.1× … 20× is even. */
 function tmRow(key){const sp=TM_PROPS[key],lg=sp.log,toS=v=>lg?Math.log(v):v,fromS=s=>lg?Math.exp(s):s;
   const rg=h('input',{type:'range',min:toS(sp.min),max:toS(sp.max),step:lg?.001:sp.step}),num=h('input',{type:'number',step:sp.step,class:'num'});
+  const inf=infRange(rg,lg?[-Infinity,Infinity]:infLim(sp.min,sp.max,sp.unit));
   const kb=h('button',{class:'kf-btn',title:'Add / remove a keyframe at the playhead',html:icon('diamond',11,2.4)}),lab=h('label',{title:'Drag to scrub · double-click to reset'},sp.label);
   const set=v=>{if(lg)v=Math.round(v/sp.step)*sp.step;tmSet(key,v);};
   rg.addEventListener('input',()=>set(fromS(+rg.value)));
   num.addEventListener('input',()=>{if(num.value!==''&&!isNaN(+num.value))tmSet(key,+num.value);});num.addEventListener('change',upd);
   kb.onclick=()=>tmToggleKf(key);lab.addEventListener('dblclick',()=>tmClear(key));
   lab.addEventListener('pointerdown',ev=>{ev.preventDefault();const x0=ev.clientX,s0=toS(tmVal(TM.def,key,TM.t)),span=toS(sp.max)-toS(sp.min);
-    const mv=e2=>set(fromS(clamp(s0+(e2.clientX-x0)*span/320,toS(sp.min),toS(sp.max))));
+    const mv=e2=>set(fromS(clamp(s0+(e2.clientX-x0)*span/320,inf.lim[0],inf.lim[1])));
     const up=()=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);};window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);});
-  const rb=resetBtn(sp.d,()=>tmVal(TM.def,key,TM.t),v=>{tmSet(key,v);},sp.step,sp.unit||'');
+  const rb=resetBtn(sp.d,()=>tmVal(TM.def,key,TM.t),v=>{inf.reset();tmSet(key,v);},sp.step,sp.unit||'');
   const row=h('div',{class:'field tm-row'},h('div',{class:'f-top'},lab,rb.el,h('div',{class:'f-num'},num,sp.unit?h('span',{class:'unit'},sp.unit):null),kb),rg);
-  function upd(){const v=tmVal(TM.def,key,TM.t),arr=TM.def.kf[key]||[];rg.value=toS(v);if(document.activeElement!==num)num.value=fmtNum(v,sp.step);
-    rg.style.setProperty('--pct',clamp((toS(v)-toS(sp.min))/(toS(sp.max)-toS(sp.min))*100,0,100)+'%');
+  function upd(){const v=tmVal(TM.def,key,TM.t),arr=TM.def.kf[key]||[];inf.fit(toS(v));rg.value=toS(v);if(document.activeElement!==num)num.value=fmtNum(v,sp.step);
+    rg.style.setProperty('--pct',inf.pct(toS(v))+'%');
     const on=arr.some(k=>Math.abs(k.t-TM.t)<TM_KEPS);kb.className='kf-btn'+(on?' on':arr.length?' has':'');row.classList.toggle('anim',arr.length>0);rb.upd();}
   TM.sync.push(upd);upd();return row;}
 /* a setting that doesn't animate (pin point, edges, mask shape…) */
-function tmOptSlider(label,get,set,min,max,step,unit,def){const rg=h('input',{type:'range',min,max,step}),num=h('input',{type:'number',step,class:'num'});
-  const rb=def==null?null:resetBtn(def,get,v=>{set(v);TM.dirty=true;upd();},step,unit||'');
-  const upd=()=>{const v=get();rg.value=v;if(document.activeElement!==num)num.value=fmtNum(v,step);rg.style.setProperty('--pct',clamp((v-min)/(max-min)*100,0,100)+'%');if(rb)rb.upd();};
-  rg.addEventListener('input',()=>{set(+rg.value);TM.dirty=true;upd();});num.addEventListener('input',()=>{if(num.value!==''&&!isNaN(+num.value)){set(clamp(+num.value,min,max));TM.dirty=true;rg.value=get();}});
+function tmOptSlider(label,get,set,min,max,step,unit,def){const rg=h('input',{type:'range',min,max,step}),num=h('input',{type:'number',step,class:'num'}),inf=infRange(rg,infLim(min,max,unit));
+  const rb=def==null?null:resetBtn(def,get,v=>{inf.reset();set(v);TM.dirty=true;upd();},step,unit||'');
+  const upd=()=>{const v=get();inf.fit(v);rg.value=v;if(document.activeElement!==num)num.value=fmtNum(v,step);rg.style.setProperty('--pct',inf.pct(v)+'%');if(rb)rb.upd();};
+  rg.addEventListener('input',()=>{set(+rg.value);TM.dirty=true;upd();});num.addEventListener('input',()=>{if(num.value!==''&&!isNaN(+num.value)){set(clamp(+num.value,...inf.lim));TM.dirty=true;upd();}});
   upd();TM.sync.push(()=>{if(document.activeElement!==num&&document.activeElement!==rg)upd();});
   return h('div',{class:'field'},h('div',{class:'f-top'},h('label',{style:'cursor:default'},label),rb&&rb.el,h('div',{class:'f-num'},num,unit?h('span',{class:'unit'},unit):null)),rg);}
 function tmSeg(label,opts,get,set){const seg=h('div',{class:'seg'});const draw=()=>{seg.innerHTML='';for(const [v,l] of opts)seg.append(h('button',{class:get()===v?'on':'',onclick:()=>{set(v);TM.dirty=true;draw();}},l));};
@@ -4962,8 +5678,8 @@ function buildTrStyle(o){const box=$('#trStyle');box.innerHTML='';const save=()=
   const seg=(opts,get,set)=>{const el=h('div',{class:'seg'});const draw=()=>{el.innerHTML='';for(const [v,l] of opts)el.append(h('button',{class:get()===v?'on':'',onclick:()=>{set(v);save();draw();}},l));};draw();return el;};
   const tog=(get,set)=>{const b=h('button',{class:'toggle'+(get()?' on':'')});b.onclick=()=>{set(!get());save();b.classList.toggle('on',get());};return b;};
   const row=(label,ctl)=>h('div',{class:'field row'},h('label',{},label),ctl);
-  const rng=(label,min,max,get,set,fmt)=>{const val=h('b',{}),r=h('input',{type:'range',min,max,step:1});
-    const upd=()=>{r.value=get();val.textContent=fmt(get());r.style.setProperty('--pct',((get()-min)/(max-min)*100)+'%');};
+  const rng=(label,min,max,get,set,fmt)=>{const val=h('b',{}),r=h('input',{type:'range',min,max,step:1}),inf=infRange(r,[min,Infinity]);
+    const upd=()=>{inf.fit(get());r.value=get();val.textContent=fmt(get());r.style.setProperty('--pct',inf.pct(get())+'%');};
     r.addEventListener('input',()=>{set(+r.value);save();upd();});upd();return h('div',{class:'field tr-rng'},h('div',{class:'f-top'},h('label',{},label),val),r);};
   const more=h('div',{class:'tr-more'},
     rng('Words per line',2,14,()=>o.maxWords,v=>o.maxWords=v,v=>`up to ${v}`),
