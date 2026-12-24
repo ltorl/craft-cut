@@ -33,6 +33,13 @@ window.addEventListener('keydown',e=>{if(homeOpen())return;// Home screen: no ed
 },true);
 window.addEventListener('keyup',e=>{if((e.key===' '||e.code==='Space')&&!typingIn(e.target))e.preventDefault();},true);
 window.addEventListener('keyup',e=>{if(e.key==='Alt'&&OBJ.on&&!OBJ.paint){OBJ.paintAs=0;dirty=true;}});
+/* a slider dragged or a list picked with the mouse lets go of the keyboard afterwards, so the arrow keys go back to the playhead
+   (reached with Tab, they keep the arrows) */
+let PTR_LAST=false;
+window.addEventListener('pointerdown',()=>{PTR_LAST=true;},true);
+window.addEventListener('keydown',()=>{PTR_LAST=false;},true);
+window.addEventListener('pointerup',()=>{const a=document.activeElement;if(a&&a.matches('input[type=range]'))setTimeout(()=>{if(document.activeElement===a)a.blur();},0);},true);
+window.addEventListener('change',e=>{const t=e.target;if(PTR_LAST&&t.matches&&t.matches('select,input[type=range]'))setTimeout(()=>{if(document.activeElement===t)t.blur();},0);},true);
 window.addEventListener('keydown',e=>{if(document.body.classList.contains('maker-tab')&&!CPOP)return;
   if(CPOP&&e.key==='Escape'){closeColorPop();return;}
   if($('#trModal').classList.contains('on')){if(e.key==='Escape'&&!TR)closeTranscribe();return;}
