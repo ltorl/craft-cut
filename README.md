@@ -5,7 +5,7 @@
 <br>
 <br>
 
-**A full video editor in one browser tab. No install, no account, no upload.**
+**A full video editor in one browser tab. No install, no account.**
 
 Cut video, layer text and shapes, keyframe almost anything, grade colour and export MP4,
 all on your own machine.
@@ -82,7 +82,7 @@ Projects save automatically in your browser. Media files go in IndexedDB, everyt
   and bounce easing.
 * **Text:** 43 fonts plus your own uploads. Size, weight, rounding, letter width and height,
   outlines, gradient fills, justify, Highlight a word, Word appearing, Cutout and Mask, and presets.
-  **Separate selection** lets you click one word and give it its own font, transform, crop,
+  **Separate words** (at the bottom of the Text tab) lets you click one word and give it its own font, transform, crop,
   colours, shadow, glow and effects.
 * **Shapes:** rectangles, circles, rings, polygons, stars and more, or your own with curved
   points that morph between keyframes. Cutout and Mask work on shapes too.

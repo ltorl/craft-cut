@@ -377,9 +377,10 @@ function mergeCtl(G){const c=G[0],mg=mergeOf(c),un=m=>mini('merge','Ungroup',()=
   const ok=mergeable(mergeSet(G)),b=mini('merge','Group',doMerge);if(!ok){b.disabled=true;b.title='Only clips that touch side by side on a track, or overlap in time on different tracks';}
   return [h('div',{class:'btn-row'},b)];}
 /* the Highlight section of the Text tab (one text clip) */
-/* the Clip card's switch for separate word selection (turns Word appearing off; Word appearing turns it off) */
-function sepToggle(c){const el=toggleRow('Separate selection',()=>!!c.text.sep&&hlMode(c.text)!=='appear',v=>{c.text.sep=v;if(v&&hlMode(c.text)==='appear')c.text.hl.on=false;if(!v)WSEL=null;},renderTimeline,buildInspector);
-  el.title='Click a word of the selected text to select just that word, and move, scale, turn or colour it on its own. Can’t be used with Word appearing.';return el;}
+/* the Text tab's last panel: the switch for separate words (turns Word appearing off; Word appearing turns it off) */
+function sepToggle(c){const el=toggleRow('Separate words',()=>!!c.text.sep&&hlMode(c.text)!=='appear',v=>{c.text.sep=v;if(v&&hlMode(c.text)==='appear')c.text.hl.on=false;if(!v)WSEL=null;},renderTimeline,buildInspector);
+  el.title='Click a word of the selected text to select just that word, and move, scale, turn or colour it on its own. Can’t be used with Word appearing.';
+  return h('div',{class:'sub-panel'},el);}
 function hlControls(c){const tx=c.text,hl=tx.hl,words=textWords(tx.content),md=hlMode(tx),
     sw=(label,m)=>toggleRow(label,()=>hlMode(tx)===m,v=>{tx.hl={...HL_DEF,...(tx.hl||{}),on:v,mode:m};if(v&&m==='appear'){tx.sep=false;WSEL=null;}},renderTimeline,buildInspector),
     out=[h('div',{class:'c-sub'},'Words'),sw('Highlight a word','hl')],tail=[sw('Word appearing','appear')];// each switch's settings sit right under it
@@ -433,7 +434,7 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
   body.append(card('Clip',TYPE_ICON[c.type],h('div',{class:'field'},name),
     h('div',{class:'grid2'},nbox('Start',()=>c.start,v=>{const lp=linkOf(c),st=freeDelta(lp?[{o:c,s0:0},{o:lp,s0:0}]:[{o:c,s0:0}],Math.max(0,v),0);if(st!=null){c.start=st;if(lp)lp.start=st;}}),nbox('Duration',()=>c.dur,v=>{const d0=c.dur,k0=JSON.parse(JSON.stringify(c.kf));setClipDur(c,v);syncLink(c);scaleKfs(c,k0,d0);clampInner(c);})),
     h('div',{class:'btn-row'},mini('scissors','Split',doSplit),mini('copy','Duplicate',doDup),mini('trash','Delete',doDelete,'danger')),...mergeCtl([c]),
-    ...(canPart(c)?partControls(c):[]),...(c.type==='text'?[sepToggle(c)]:[])));}
+    ...(canPart(c)?partControls(c):[])));}
   // with several clips each one keeps its own keyframes: a change is set at each clip's own point in time
   const stfS=(label,prop,ax)=>{const el=numS(label,{min:-100,max:100,step:.5,unit:'%',def:0,snap:()=>stfSnaps(c,ax),kf:{c,prop},after:()=>{renderTimelineSoon();stfShow(ax);}},x=>kfVal(x,prop,localT(x)),(x,v)=>setProp(x,prop,v));
     el.title=(ax==='x'?'Where the width stretches from: −100% left edge, 0 centre, 100% right edge':'Where the height stretches from: −100% top edge, 0 centre, 100% bottom edge')+'. Dragging snaps to the edges and the centre, or the cropped edges and centre on a cropped picture (hold Alt to move freely).';
@@ -471,7 +472,7 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
       ...WD?[]:[lockIf(toggleRow('Cutout',()=>cutOn(c),v=>all(x=>{x.text.cut=v;if(v)x.text.invert=false;}),renderTimeline,buildInspector),'Cutout',x=>cutOn(x)),
       lockIf(toggleRow('Mask',()=>!!tx.invert,v=>all(x=>{x.text.invert=v;if(v)x.text.cut=false;}),renderTimeline,buildInspector),'Mask',x=>!!x.text.invert),
       ...(multi?[]:hlControls(c)),
-      tpRow(c,G,multi)]));}
+      tpRow(c,G,multi),...(multi||WD?[]:[sepToggle(c)])]));}
   if(G.every(x=>x.type==='shape')){const sh=c.shape,d=shapeDef(sh),one=G.every(x=>x.shape.kind===sh.kind),big=Math.max(S.w,S.h)*2;
     const parts=[kfS('Width','bw',1,big,1,'px'),kfS('Height','bh',1,big,1,'px'),kfS('Edge blur','eb',0,200,.5,'px')];
     if(one&&d.rad)parts.push(kfS('Corner radius','rad',0,Math.max(S.w,S.h)/2,1,'px'));

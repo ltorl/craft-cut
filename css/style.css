@@ -89,6 +89,8 @@ body.swap .library{border-right:0;border-left:1px solid var(--ln)}
 .pk-grid.fx{grid-template-columns:repeat(4,1fr)}
 .tp-del{position:absolute;top:6px;right:6px;width:22px;height:22px;display:grid;place-items:center;border-radius:6px;background:rgba(0,0,0,.6);color:#fff;opacity:0;transition:opacity .15s}
 .tile:hover .tp-del{opacity:1}.tp-del:hover{background:#e5484d}
+.sub-panel{margin-top:14px;padding:6px 10px;background:var(--p3);border:1px solid var(--ln2);border-radius:10px}
+.sub-panel>.field{margin-top:0}
 .tp-row{margin-top:10px}.tp-row .tp-name{flex:1;min-width:0;height:30px}
 .tp-row.naming .mini{flex:0 0 auto;min-width:84px;padding:0 14px;white-space:nowrap}
 .pk-grid.shapes{grid-template-columns:repeat(5,1fr)}

@@ -83,20 +83,21 @@ function pickAudioEffect(c,G){const T=(G||[c]).filter(Boolean).filter(hasSound);
     onPick:it=>applyFx(it.id,T[0],T.length>1?T:null)});}
 /* TEXT PRESETS — a text clip's look saved by name (localStorage, so every project has them): its text settings (font, size,
    weight, letter width / height, justify, word highlight / appearing; not the words or their timing) and every look setting
-   as it is at the playhead (fill, outline, spacing, shadows, glow, colours), keyframes left behind. Where it sits, its size,
-   turn, opacity, crop and stretch are not part of it. Loading one onto text clips replaces those settings and their keyframes. */
-const TP_KEY='craftcut.textPresets',TP_SKIP=new Set(['x','y','scale','rotation','opacity','crL','crR','crT','crB','crBl','stX','stY','sfX','sfY','rcX','rcY','warp','wcX','wcY']);
+   as it is at the playhead (fill, outline, spacing, shadows, glow, colours, stretch, turn, perspective, shift, warp, Mirror tile),
+   keyframes left behind. Where it sits, its zoom, opacity and crop are not part of it. Loading one onto text clips replaces those settings and their keyframes. */
+const TP_KEY='craftcut.textPresets',TP_SKIP=new Set(['x','y','scale','opacity','crL','crR','crT','crB','crBl']);
 const TP_CLIP=['glow','shN','shLayers','shStep','shMode','shx'];
 const tpList=()=>{const l=lsGet(TP_KEY,[]);return Array.isArray(l)?l:[];};
 const tpClone=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
 function tpTake(c){const lt=localT(c),tx=tpClone(txAt(c,lt)),p={};delete tx.content;if(tx.hl)delete tx.hl.times;
   for(const k in c.p)if(!TP_SKIP.has(k)){const v=tpClone(kfVal(c,k,lt));if(v!==undefined)p[k]=v;}
-  const o={};for(const k of TP_CLIP)if(c[k]!==undefined)o[k]=tpClone(c[k]);
+  const o={tile:!!c.tile};for(const k of TP_CLIP)if(c[k]!==undefined)o[k]=tpClone(c[k]);
   return {text:tx,p,clip:o,sample:(c.text.content||'').split('\n')[0].trim().slice(0,18)||'Aa'};}
 function tpApply(c,pr){const keep={content:c.text.content,times:c.text.hl&&c.text.hl.times};
   c.text={...JSON.parse(JSON.stringify(pr.text)),content:keep.content};if(c.text.hl&&keep.times)c.text.hl.times=keep.times;for(const k of TXP_K)c.kf[k]=[];
   for(const k in pr.p){c.p[k]=JSON.parse(JSON.stringify(pr.p[k]));c.kf[k]=[];}
   for(const k of TP_CLIP){if(pr.clip&&pr.clip[k]!==undefined)c[k]=JSON.parse(JSON.stringify(pr.clip[k]));else delete c[k];}
+  if(pr.clip&&pr.clip.tile!==undefined)c.tile=pr.clip.tile;// Mirror tile (presets saved before it was kept leave it as it is)
   ensureFont(c.text.font);if(c.text.hl&&c.text.hl.font)ensureFont(c.text.hl.font);}
 // saving asks for the name in the inspector itself (no browser pop-ups: they can be blocked); a name already used is replaced
 function saveTextPreset(c,name){try{const l=tpList(),pr={id:uid('tp'),name,...tpTake(c)},i=l.findIndex(x=>x.name===name);
