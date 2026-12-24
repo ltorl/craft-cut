@@ -69,8 +69,10 @@ window.addEventListener('keydown',e=>{if(document.body.classList.contains('maker
   if(mod&&k==='v'){clearTimeout(PASTE_WAIT);PASTE_WAIT=setTimeout(()=>{PASTE_WAIT=null;doPaste();},150);return;}
   if(mod&&k==='b'){e.preventDefault();doSplit();return;}
   if(mod)return;
-  {const ak={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key],st=e.shiftKey?5:1;
-    if(ak&&nudge(ak[0]*st,ak[1]*st,e.repeat)){e.preventDefault();return;}}
+  // ← / → always move the playhead; ↑ / ↓ move what's selected. Alt + any arrow moves what's selected (sideways too), and so do
+  // all four arrows while a shape's point is picked in point editing
+  {const ak={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key],st=e.shiftKey?5:1,c=selClip(),pt=isCustomSel(c)&&activePt(c)!=null;
+    if(ak&&(ak[1]||e.altKey||pt)&&nudge(ak[0]*st,ak[1]*st,e.repeat)){e.preventDefault();return;}}
   if(e.key==='ArrowLeft'){e.preventDefault();pause();seek(P.t-(e.shiftKey?1:1/S.fps));}
   else if(e.key==='ArrowRight'){e.preventDefault();pause();seek(P.t+(e.shiftKey?1:1/S.fps));}
   else if(e.key==='Home'){seek(0);}else if(e.key==='End'){seek(projectEnd());}
