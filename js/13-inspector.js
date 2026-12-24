@@ -495,7 +495,7 @@ function buildClipInspector(body,c,G=[c]){const multi=G.length>1,all=fn=>G.forEa
       kfS('Warp','warp',-100,100,.5,'%'),wcS('Warp center horizontal','wcX','wcx'),wcS('Warp center vertical','wcY','wcy'),kfS('Opacity','opacity',0,100,1,'%'),
       lockIf(toggleRow('Mirror tile ∞',()=>!!c.tile,v=>all(x=>x.tile=v),null,buildInspector),'Mirror tile',x=>!!x.tile),
       ...(G.every(x=>x.tile)?[kfS('Tiles opacity','tsO',0,100,1,'%'),kfS('+ Top','tsT',0,1000,1,'px'),kfS('+ Bottom','tsB',0,1000,1,'px'),kfS('+ Left','tsL',0,1000,1,'px'),kfS('+ Right','tsR',0,1000,1,'px')]:[]),
-      lockIf(selectRow('Easing',[['smooth','Smooth'],['linear','Linear'],['ease-in','Ease in'],['ease-out','Ease out'],['overshoot','Overshoot'],['bounce','Bounce']],()=>c.ease,v=>all(x=>x.ease=v)),'Easing',x=>x.ease||'smooth')));
+      lockIf(selectRow('Easing',[['smooth','Smooth'],['linear','Linear'],['ease-in','Ease in'],['ease-out','Ease out'],['overshoot','Overshoot'],['bounce','Bounce']],()=>c.ease,v=>all(x=>x.ease=v)),'Easing',x=>x.ease||'smooth'),mpRow(c,G,multi)));
     if(G.every(isPic))body.append(card('Crop','fit',
       ...(multi?[]:[h('div',{class:'btn-row'},isCropSel(c)?mini('check','Done',()=>setCropEdit(null),'on'):mini('fit','Crop on canvas',()=>{if(!visibleNow(c))seek(c.start);setCropEdit(c.id);}))]),
       kfS('Left','crL',0,99,.5,'%'),kfS('Right','crR',0,99,.5,'%'),kfS('Top','crT',0,99,.5,'%'),kfS('Bottom','crB',0,99,.5,'%'),kfS('Crop blur','crBl',0,300,1,'px'),kfS('Corner radius','rad',0,Math.max(S.w,S.h)/2,1,'px')));

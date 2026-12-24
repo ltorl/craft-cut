@@ -37,6 +37,7 @@ window.addEventListener('keydown',e=>{if(document.body.classList.contains('maker
   if(CPOP&&e.key==='Escape'){closeColorPop();return;}
   if($('#trModal').classList.contains('on')){if(e.key==='Escape'&&!TR)closeTranscribe();return;}
   if($('#resModal').classList.contains('on')){if(e.key==='Escape')closeRes();return;}
+  if($('#mpModal').classList.contains('on')){if(e.key==='Escape')closeMp();return;}
   if(GM&&e.key==='Escape'){closeGlobalCard();return;}
   if(homeOpen()){if(e.key==='Escape')closeCtx();return;}
   if(DRAW.on&&!$('#picker').classList.contains('on')&&!e.target.matches('input,textarea,select')){const k=e.key;

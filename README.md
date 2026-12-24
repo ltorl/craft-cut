@@ -79,7 +79,8 @@ Projects save automatically in your browser. Media files go in IndexedDB, everyt
   trim, duplicate, group, snap, change speed or reverse, fade in and out, crossfade audio, and see
   real waveforms.
 * **Keyframes:** nearly every setting keyframes, with smooth, linear, ease in, ease out, overshoot
-  and bounce easing.
+  and bounce easing. Save a clip's movement as a **motion preset** and load it onto any text, video, image or
+  shape clip, scaled to its length, looped, or played once.
 * **Text:** 43 fonts plus your own uploads. Size, weight, rounding, letter width and height,
   outlines, gradient fills, justify, Highlight a word, Word appearing, Cutout and Mask, and presets.
   **Separate words** (at the bottom of the Text tab) lets you click one word and give it its own font, transform, crop,

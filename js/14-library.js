@@ -128,6 +128,95 @@ function loadTextPreset(G){const T=G.filter(x=>x.type==='text');if(!T.length)ret
       const t=h('button',{class:'tile vis-tile',title:pr.name},cv,h('div',{class:'tn'},pr.name),del);
       try{drawTpPreview(cv,pr);}catch(e){}return t;},
     onPick:it=>{const pr=tpList().find(x=>x.id===it.id);if(!pr)return;checkpoint();for(const x of T)tpApply(x,pr);dirty=true;refreshAll();toast(`Loaded “${pr.name}”`);}});}
+/* MOTION PRESETS — a clip's movement saved by name (localStorage, so every project has them), from the Transform tab of a text,
+   video, image or shape clip: the keyframes of position, zoom, stretch and its focus, rotation and its centre, perspective, shift,
+   warp and its centre, and the easing. A setting of those without keyframes goes in as a fixed value when it isn't at its default
+   (a turning centre or a lean that the movement needs), but position and zoom only with keyframes: where the clip sits and how
+   big it is stay the clip's own. Loading one replaces the keyframes and values it holds and leaves the rest as they are. Onto a
+   clip of another length the keyframes can be scaled to the clip's length, looped, or played once (then held, or cut off). */
+const MP_KEY='craftcut.motionPresets',MP_PROPS=['x','y','scale','stX','stY','sfX','sfY','rotation','rcX','rcY','pT','pB','pR','pL','sH','sV','warp','wcX','wcY'];
+const MP_KFONLY=new Set(['x','y','scale']),MP_STRETCH=new Set(['stX','stY','sfX','sfY']),MP_EPS=1e-3;
+const mpList=()=>{const l=lsGet(MP_KEY,[]);return Array.isArray(l)?l:[];};
+const mpStretch=c=>isPic(c)||c.type==='text';// shapes don't stretch
+const mpDef=k=>k==='stX'||k==='stY'||k==='scale'?100:0;
+const mpSame=(a,b)=>Math.abs(a-b)<1e-4;
+const mpSec=d=>(Math.round(d*100)/100)+'s';
+function mpTake(c){const kf={},p={};
+  for(const k of MP_PROPS){if(MP_STRETCH.has(k)&&!mpStretch(c))continue;const a=c.kf[k];
+    if(a&&a.length)kf[k]=a.map(f=>({t:f.t,v:f.v}));
+    else if(!MP_KFONLY.has(k)){const v=+kfVal(c,k,0);if(isFinite(v)&&Math.abs(v-mpDef(k))>1e-6)p[k]=v;}}
+  return {dur:c.dur,ease:c.ease||'smooth',kf,p};}
+/* a preset's keyframes (a, made on a clip D long) fitted to a clip dur long: 'scale' stretches the times, 'loop' repeats them every
+   D, 'once' keeps them as they are. Past the clip's end they're cut, with a keyframe at the end holding where the movement was */
+function mpFit(a,D,dur,mode,ease){a=[...a].sort((x,y)=>x.t-y.t);
+  if(mode==='scale'||mpSame(D,dur)){const r=dur/Math.max(1e-6,D);return a.map(f=>({t:f.t*r,v:f.v}));}
+  let src=a;
+  if(mode==='loop'&&D>.01){src=[];const one=a.filter(f=>f.t<=D+1e-9);
+    if(one.length){if(one[0].t>1e-9)one.unshift({t:0,v:one[0].v});if(one[one.length-1].t<D-1e-9)one.push({t:D,v:one[one.length-1].v});}// each round holds its ends
+    for(let n=0;n*D<dur-1e-9;n++)for(const f of one){let t=f.t+n*D;const l=src[src.length-1];
+      if(l&&t-l.t<MP_EPS){if(l.v===f.v)continue;t=l.t+MP_EPS;}// the end of one round and the start of the next: jump back
+      src.push({t,v:f.v});}}
+  const out=[];
+  for(const f of src){if(f.t<=dur+1e-9){out.push({t:Math.min(f.t,dur),v:f.v});continue;}
+    if(out.length&&out[out.length-1].t>=dur-1e-9)break;
+    out.push({t:out.length?dur:0,v:out.length?kfVal({kf:{_:src},ease,p:{}},'_',dur):f.v});break;}
+  return out;}
+function mpApply(c,pr,mode){const ok=mpStretch(c);
+  for(const k in pr.kf){if(MP_STRETCH.has(k)&&!ok)continue;c.kf[k]=mpFit(pr.kf[k],pr.dur,c.dur,mode,pr.ease);}
+  for(const k in pr.p){if(MP_STRETCH.has(k)&&!ok)continue;c.p[k]=pr.p[k];c.kf[k]=[];}
+  c.ease=pr.ease||'smooth';}
+function saveMotionPreset(c,name){try{const m=mpTake(c);
+  if(!Object.keys(m.kf).length){toast('Nothing moves yet: add keyframes on the Transform tab first');return false;}
+  const l=mpList(),pr={id:uid('mp'),name,...m},i=l.findIndex(x=>x.name===name);
+  if(i>=0){pr.id=l[i].id;l[i]=pr;}else l.unshift(pr);
+  if(lsSet(MP_KEY,l)){toast(i>=0?`Replaced motion preset “${name}”`:`Saved motion preset “${name}”`);return true;}return false;}
+  catch(e){console.error(e);toast('Couldn’t save the preset: '+e.message);return false;}}
+/* the tile: a square doing the movement in a little frame (looping while the pointer is on it). Shapes don't stretch,
+   so here stretch shows as the square's own width and height */
+function mpPreviewClip(pr){const c=newClip('shape',{track:'',start:0,dur:pr.dur,name:'',shape:{kind:'rect',n:5,inner:.5,noFill:false,invert:false,pts:null}});
+  c.id='mp-preview';const sz=S.h*.32;c.p.bw=c.p.bh=sz;c.p.rad=0;c.p.fill='#8f7cff';mpApply(c,pr,'once');
+  for(const [s,b] of [['stX','bw'],['stY','bh']]){const a=pr.kf[s],v=pr.p[s];if(a)c.kf[b]=a.map(f=>({t:f.t,v:sz*f.v/100}));else if(v!=null)c.p[b]=sz*v/100;}
+  return c;}
+function drawMpPreview(cv,c,t){const g=cv.getContext('2d'),W=cv.width,H=cv.height;resetG(g);g.fillStyle='#0d0d12';g.fillRect(0,0,W,H);
+  const L=scratch('MPV',S.w,S.h);renderClipLayer(c,clamp(t,0,c.dur),L.cv,1);delete boxes[c.id];
+  const ah=S.w*H/W;g.drawImage(L.cv,0,(S.h-ah)/2,S.w,ah,0,0,W,H);
+  const y0=H/2-S.h*W/S.w/2,fh=S.h*W/S.w;g.strokeStyle='rgba(255,255,255,.16)';g.lineWidth=1;g.strokeRect(.5,Math.max(.5,y0+.5),W-1,Math.min(H,fh)-1);}
+function loadMotionPreset(G){const T=G.filter(x=>x.type!=='audio');if(!T.length)return;
+  const l=mpList();if(!l.length){toast('No motion presets yet: use Save motion preset first');return;}
+  openPicker({title:T.length>1?`Load a motion preset onto ${T.length} clips`:'Load a motion preset',cls:'fx tp mp',items:l.map(x=>({id:x.id,label:x.name})),
+    makeTile:it=>{const pr=l.find(x=>x.id===it.id),cv=h('canvas',{width:192,height:108});
+      const del=h('span',{class:'tp-del',title:'Delete this preset',html:icon('x',12)});
+      del.addEventListener('click',e=>{e.stopPropagation();lsSet(MP_KEY,mpList().filter(x=>x.id!==pr.id));t.remove();toast(`Deleted “${pr.name}”`);});
+      const t=h('button',{class:'tile vis-tile',title:`${pr.name} · ${mpSec(pr.dur)}`},cv,h('div',{class:'tn'},pr.name),del);
+      try{const c=mpPreviewClip(pr),f=tt=>drawMpPreview(cv,c,tt%(pr.dur+.6));f(pr.dur/2);let a=null;
+        t.addEventListener('mouseenter',()=>{a={cv,t0:performance.now()/1000,fn:f};anims.add(a);});
+        t.addEventListener('mouseleave',()=>{anims.delete(a);f(pr.dur/2);});}catch(e){console.error(e);}
+      return t;},
+    onPick:it=>{const pr=mpList().find(x=>x.id===it.id);if(!pr)return;
+      const go=mode=>{checkpoint();for(const x of T)mpApply(x,pr,mode);dirty=true;refreshAll();toast(`Loaded “${pr.name}”`);};
+      if(T.every(x=>mpSame(x.dur,pr.dur)))go('scale');else askMotionFit(pr,T,go);}});}
+/* the choice after picking a preset, when its length isn't the clip's */
+let MP_ASK=null;
+function askMotionFit(pr,T,go){const one=T.length===1,d=one?T[0].dur:null,short=T.every(x=>x.dur<pr.dur-1e-4),D=mpSec(pr.dur);
+  MP_ASK=go;$('#mpTitle').textContent=`Keyframes for “${pr.name}”`;
+  $('#mpSub').textContent=one?`The preset is ${D} long and this clip is ${mpSec(d)}.`:`The preset is ${D} long and the selected clips are other lengths.`;
+  $('#mpScaleIc').innerHTML=icon('fit',18);$('#mpLoopIc').innerHTML=icon('loop',18);$('#mpOnceIc').innerHTML=icon('play',18);
+  $('#mpScaleD').textContent=one?`Stretch or squeeze the movement to fill the clip’s ${mpSec(d)}.`:'Stretch or squeeze the movement to fill each clip.';
+  $('#mpLoopD').textContent=short?`Repeat the ${D} movement until the clip ends. The clip is shorter, so it ends partway through.`:`Repeat the ${D} movement until the clip ends.`;
+  $('#mpOnceD').textContent=short?`Play the ${D} movement from the start, cut off where the clip ends.`:`Play the ${D} movement once from the start, then hold the last position.`;
+  $('#mpModal').classList.add('on');setTimeout(()=>$('#mpScale').focus(),30);}
+function closeMp(){$('#mpModal').classList.remove('on');MP_ASK=null;}
+for(const [id,mode] of [['mpScale','scale'],['mpLoop','loop'],['mpOnce','once']])$('#'+id).onclick=()=>{const go=MP_ASK;closeMp();if(go)go(mode);};
+$('#mpCancel').onclick=closeMp;
+$('#mpModal').addEventListener('pointerdown',e=>{if(e.target.id==='mpModal')closeMp();});
+function mpRow(c,G,multi){const row=h('div',{class:'btn-row tp-row'});
+  const buttons=()=>{row.innerHTML='';row.classList.remove('naming');row.append(...(multi?[]:[mini('download','Save motion preset',naming)]),mini('folder','Load motion preset',()=>loadMotionPreset(G)));};
+  const naming=()=>{const def=((c.name||'').trim().slice(0,20)||'My')+' motion';
+    const inp=h('input',{class:'txt tp-name',value:def,spellcheck:'false',placeholder:'Preset name'});
+    const ok=()=>{const n=inp.value.trim()||def;if(saveMotionPreset(c,n))buttons();};
+    inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();ok();}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();buttons();}});
+    row.innerHTML='';row.classList.add('naming');row.append(inp,mini('check','Save',ok),mini('x','Cancel',buttons));setTimeout(()=>{inp.focus();inp.select();},0);};
+  buttons();return row;}
 /* right-click menu */
 function openCtx(x,y,c){const m=$('#ctx');m.innerHTML='';const vis=c.type!=='audio';
   const item=(ic,label,fn,o={})=>{const b=h('button',{class:'ctx-i'+(o.danger?' danger':''),html:icon(ic,14)+`<span>${label}</span>`+(o.kbd?`<kbd>${o.kbd}</kbd>`:'')});b.disabled=!!o.dis;b.onclick=()=>{closeCtx();fn();};return b;};
