@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="1500" alt="CraftCut" src="assets/screenshot.png" />
+<img width="1000" height="270" alt="CraftCut" src="assets/banner.svg" />
 
 <br>
 <br>
@@ -13,7 +13,7 @@ all on your own machine.
 ![Browser](https://img.shields.io/badge/RUNS_IN-THE_BROWSER-8f7cff?style=for-the-badge)
 ![No build](https://img.shields.io/badge/BUILD_STEP-NONE-c46fd6?style=for-the-badge)
 ![Dependencies](https://img.shields.io/badge/DEPENDENCIES-0-ff5ca8?style=for-the-badge)
-![License](https://img.shields.io/badge/LICENSE-GPL--3.0-ffb24a?style=for-the-badge)
+![License](https://img.shields.io/badge/LICENSE-GPL--3.0-ff8a1f?style=for-the-badge)
 
 </div>
 
@@ -43,7 +43,7 @@ Works best in Chrome. Export records MP4 where the browser can, otherwise WebM.
 craft-cut/
 ├── index.html              Page markup: top bar, library, viewer, inspector, timeline, dialogs
 ├── css/style.css           All the styling
-├── assets/                 Icons and the screenshot above
+├── assets/                 Icons, the banner above and the screenshot below
 └── js/                     Plain scripts, loaded in this order and sharing one global scope
     ├── 01-fonts-utils.js       Font list, small helpers, GPU-friendly pixel tricks
     ├── 02-effects.js           Picture effects and audio effects
@@ -72,6 +72,8 @@ Projects save automatically in your browser. Media files go in IndexedDB, everyt
 <br>
 
 ## Features
+
+<img width="1500" alt="CraftCut editor" src="assets/screenshot.png" />
 
 * **Timeline:** video, image, audio, text and shape clips on as many tracks as you like. Split,
   trim, duplicate, group, snap, change speed or reverse, fade in and out, crossfade audio, and see
